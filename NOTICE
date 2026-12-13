@@ -1,0 +1,12 @@
+Codes contains software adapted from Bridge (https://github.com/Bonevane/Bridge).
+Bridge
+Copyright 2026 Bonevane
+Licensed under the Apache License, Version 2.0 (see LICENSE.bridge).
+
+mac/Sources/Codes/Otp.swift is a Swift port of Bridge's Otp.kt. The message
+tests include examples from Bridge. The macOS Keychain integration and app
+packaging script were adapted from the Bridge Mac client. The Bridge mark
+shown in docs/images/thanks.webp is from the upstream project's assets.
+
+Codes Share is a separate Android app. It contains no Bridge code.
+See mac/Resources/Brands/SOURCES.txt for service image credits.
