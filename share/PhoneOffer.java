@@ -46,6 +46,7 @@ final class PhoneOffer {
     }
 
     static synchronized void cancelAll() {
+        EdgeMac.clear();
         cancel(SMS);
         cancel(WHATSAPP);
         cancel(TELEGRAM);
@@ -128,6 +129,7 @@ final class PhoneOffer {
                     if (s.route==MacConnection.Route.INTERNET || s.route==MacConnection.Route.BLUETOOTH) {
                         s.expires(2500);
                         expect(s.in,key,s.challenge,"OK");
+                        s.acknowledged();
                     }
                     if (s.ip != null && !s.ip.equals(p.getString("ip","")) && alias.equals(p.getString("alias",null)))
                         p.edit().putString("ip",s.ip).apply();

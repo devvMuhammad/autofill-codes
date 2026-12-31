@@ -26,7 +26,7 @@ final class MacConnection implements Closeable {
     private final Closeable connection;
     private ScheduledFuture<?> expiry;
 
-    private MacConnection(Route route,String ip,Closeable connection,InputStream in,OutputStream out) {
+    MacConnection(Route route,String ip,Closeable connection,InputStream in,OutputStream out) {
         this.route=route;
         this.ip=ip;
         this.connection=connection;
@@ -53,8 +53,7 @@ final class MacConnection implements Closeable {
         },process.getInputStream(),process.getOutputStream());
     }
 
-    static MacConnection tcp(String addr) throws IOException {
-        Socket s=new Socket();
+    private static MacConnection tcp(Socket s,String addr) throws IOException {
         try {
             s.setTcpNoDelay(true);
             s.connect(new InetSocketAddress(addr,MacRoute.PORT),1800);
@@ -65,6 +64,10 @@ final class MacConnection implements Closeable {
             closeQuietly(s);
             throw e;
         }
+    }
+
+    synchronized void acknowledged() {
+        if (connection instanceof EdgeMac) ((EdgeMac)connection).acknowledged();
     }
 
     synchronized void expires(int millis) {
@@ -86,8 +89,22 @@ final class MacConnection implements Closeable {
         private boolean stopped;
         private int pending;
         private MacConnection selected;
+        private SecretKey verify;
+        private final Set<Socket> connecting=new HashSet<>();
 
-        private synchronized void start(int delay, Callable<MacConnection> connect) {
+        private MacConnection local(String address) throws IOException {
+            Socket s=new Socket();
+            synchronized (this) {
+                if (stopped || winner.isDone()) { closeQuietly(s); throw new IOException(); }
+                connecting.add(s);
+            }
+            try { return tcp(s,address); }
+            finally { synchronized (this) { connecting.remove(s); } }
+        }
+
+        private void start(int delay, Callable<MacConnection> connect) { start(delay,connect,null); }
+
+        private synchronized void start(int delay, Callable<MacConnection> connect,CountDownLatch finished) {
             if (stopped) return;
             pending++;
             tasks.add(workers.submit(() -> {
@@ -102,6 +119,8 @@ final class MacConnection implements Closeable {
                     }
                     c.expires(c.route==Route.INTERNET ? 7000 : 2500);
                     c.in.readFully(c.challenge);
+                    // A stale local IP must not win by returning arbitrary bytes.
+                    if (verify!=null) MacRoute.verify(verify,c.challenge);
                     synchronized (this) {
                         if (stopped || winner.isDone()) return;
                         opening.remove(c);
@@ -116,15 +135,25 @@ final class MacConnection implements Closeable {
                         if (c!=null) opening.remove(c);
                         if (--pending==0) winner.completeExceptionally(new IOException());
                     }
+                    if (finished!=null) finished.countDown();
                     if (c!=null) c.close();
                 }
             }));
         }
 
         MacConnection setup(BluetoothMac.Setup setup) throws Exception {
+            return single(setup::open);
+        }
+
+        MacConnection setup(Context c,PairQr qr) throws Exception {
+            if (qr.expires<=System.currentTimeMillis()/1000) throw new IOException();
+            return single(() -> EdgeMac.open(c,qr.ticket));
+        }
+
+        private MacConnection single(Callable<MacConnection> connect) throws Exception {
             synchronized (this) {
                 if (stopped) throw new IOException();
-                start(0,setup::open);
+                start(0,connect);
             }
             try { return winner.get(7,TimeUnit.SECONDS); }
             finally { cancelAttempts(); }
@@ -135,22 +164,30 @@ final class MacConnection implements Closeable {
             boolean bluetooth=!pairing && prefs.getBoolean(BluetoothMac.ENABLED,false) && BluetoothMac.available(c);
             synchronized (this) {
                 if (stopped) throw new IOException();
-                if (usb && (only==null || only==Route.USB)) start(0,() -> tcp(MacRoute.USB));
+                if (!pairing && prefs.getBoolean(InternetMac.VERIFY,false)) verify=key;
+                if (usb && (only==null || only==Route.USB)) start(0,() -> local(MacRoute.USB));
                 if (only==null || only==Route.WIFI) {
                     for (String addr : MacRoute.addresses(host,ip,false)) {
-                        int delay=(usb && only==null ? 120 : 0)+(addr.equals(ip) ? 0 : 240);
-                        start(delay,() -> tcp(addr));
+                        int delay=ip!=null && !ip.isEmpty() && !addr.equals(ip) ? 35 : 0;
+                        start(delay,() -> local(addr));
                     }
                 }
                 if (bluetooth && (only==null || only==Route.BLUETOOTH)) {
                     Context app=c.getApplicationContext();
-                    start(only==null ? 90 : 0,() -> BluetoothMac.open(app,alias,key));
+                    start(0,() -> BluetoothMac.open(app,alias,key));
                 }
                 if (!pairing && (only==null || only==Route.INTERNET) && prefs.contains(InternetMac.ENTRY)) {
                     Context app=c.getApplicationContext();
-                    // Local paths get a head start. Only an explicitly opted-in
-                    // connection can start an internet transport.
-                    start(only==null ? (bluetooth ? 1800 : 700) : 0,() -> InternetMac.open(app,prefs,key,alias));
+                    // No delay for discovery or Bluetooth. Race a fresh socket
+                    // if the last authenticated one is slow or disconnected.
+                    String encrypted=prefs.getString(InternetMac.ENTRY,null);
+                    CountDownLatch warm = EdgeMac.available(alias,encrypted) ? new CountDownLatch(1) : null;
+                    if (warm!=null) start(0,() -> EdgeMac.resume(alias,encrypted),warm);
+                    start(0,() -> {
+                        if (warm!=null) warm.await(400,TimeUnit.MILLISECONDS);
+                        if (winner.isDone()) throw new IOException();
+                        return InternetMac.open(app,prefs,key,alias);
+                    });
                 }
                 if (pending==0) throw new IOException();
             }
@@ -161,6 +198,8 @@ final class MacConnection implements Closeable {
         private synchronized void cancelAttempts() {
             stopped=true;
             for (Future<?> task:tasks) task.cancel(true);
+            for (Socket s:connecting) closeQuietly(s);
+            connecting.clear();
             for (MacConnection c:opening) c.close();
             opening.clear();
             tasks.clear();

@@ -214,20 +214,21 @@ final class ShareUi {
             art.animate().translationY(0).setDuration(320).setInterpolator(ease).start();
         }
     }
-    void welcome(Runnable bluetooth, Runnable wifi) {
+    void welcome(Runnable scan, Runnable bluetooth, Runnable wifi) {
         int height = app.getResources().getConfiguration().screenHeightDp;
-        // On short displays give the two setup choices priority over the illustration.
-        if (height >= (large ? 760 : 630)) hero();
+        // On short displays give the setup choices priority over the illustration.
+        if (height >= (large ? 820 : 740)) hero();
         else flex(0,.35f);
         centered("Connect your Mac",large ? 26 : 31,710,ink,16).setAccessibilityHeading(true);
-        String steps = "Open Codes → Settings → Android on your Mac. Choose the same option on both devices.";
+        String steps = "Open Codes → Settings → Android on your Mac. Choose Pair with QR Code to get started.";
         if (height >= 540 && !large) centered(steps,16,400,muted,12).setLineSpacing(0,1.22f);
-        pairingChoices(bluetooth,wifi);
+        pairingChoices(scan,bluetooth,wifi);
         if (height < 540 || large) centered(steps,15,400,muted,16).setLineSpacing(0,1.22f);
         flex(4,.55f);
     }
-    void pairingChoices(Runnable bluetooth, Runnable wifi) {
-        pairingChoice(R.drawable.bluetooth,"Pair over Bluetooth","No Wi-Fi or cable needed",true,bluetooth);
+    void pairingChoices(Runnable scan, Runnable bluetooth, Runnable wifi) {
+        pairingChoice(R.drawable.qr,"Scan QR code","Works on campus Wi-Fi and mobile data",true,scan);
+        pairingChoice(R.drawable.bluetooth,"Pair over Bluetooth","No Wi-Fi or cable needed",false,bluetooth);
         pairingChoice(R.drawable.wifi,"Pair over Wi-Fi","Use the same local network",false,wifi);
     }
     private void pairingChoice(int glyph,String name,String hint,boolean primary,Runnable action) {
@@ -257,6 +258,24 @@ final class ShareUi {
         touch(item,action);
         add(body,item,primary ? (compact ? 20 : 28) : 12);
     }
+    TextureView camera(Runnable image,Runnable cancel) {
+        begin(false,null);
+        title("Scan QR code","In Codes on your Mac, open Settings → Android → Pair with QR Code. Fit the full square in the frame.");
+        int side=dp(Math.min(304,Math.max(180,app.getResources().getConfiguration().screenWidthDp-64)));
+        TextureView preview=new TextureView(app);
+        preview.setContentDescription("Camera preview");
+        FrameLayout surface=new FrameLayout(app);
+        surface.setBackground(shape(brand,24,line));
+        surface.setClipToOutline(true);
+        surface.addView(preview,new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT));
+        LinearLayout.LayoutParams lp=size(side,side,24);
+        lp.gravity=Gravity.CENTER_HORIZONTAL;
+        body.addView(surface,lp);
+        centered("Scanned on this phone",14,500,muted,12);
+        actions("Open QR image",image,"Cancel",cancel);
+        return preview;
+    }
+
     void symbol(int glyph, boolean warn) {
         flex(32,1);
         ImageView v = icon(glyph,warn ? danger : accent);
@@ -418,9 +437,7 @@ final class ShareUi {
             card.addView(devices,new LinearLayout.LayoutParams(0,dp(130),1));
         }
         add(body,card,compact ? 12 : 20);
-        issue = label(app.getSharedPreferences("link",Context.MODE_PRIVATE).getBoolean(MacRoute.USB_ENABLED,false) ?
-            "Check that receiving is on. For a cable, choose Android → Reconnect USB on your Mac. For Wi-Fi, try a personal hotspot." :
-            "Check that receiving is on in Codes. Campus or guest Wi-Fi can block connections. Try a personal hotspot.",14,480,danger);
+        issue = label("",14,480,danger);
         issue.setBackground(shape(color(R.color.dangerSurface),16,0));
         issue.setPadding(dp(16),dp(14),dp(16),dp(14));
         issue.setVisibility(View.GONE);
@@ -428,7 +445,7 @@ final class ShareUi {
     }
 
     void connections(Runnable manage) {
-        LinearLayout options = option(R.drawable.bluetooth,"Connections",false,manage);
+        LinearLayout options = option(R.drawable.globe,"Connections",false,manage);
         options.setPadding(dp(16),dp(10),dp(16),dp(10));
         ripple(options,surface,line,18,!light);
         add(body,options,10);
@@ -436,7 +453,7 @@ final class ShareUi {
 
     void failed(MacConnection.Route only, Runnable retry) {
         if (test==null) return;
-        String reason="Check that receiving is on in Codes. Try Bluetooth or a personal hotspot on campus Wi-Fi.";
+        String reason="Check that receiving is on in Codes. On campus Wi-Fi, try internet sharing.";
         if (only==MacConnection.Route.BLUETOOTH)
             reason="Turn on Bluetooth on both devices. In Codes on your Mac, choose Android → ⋯ → Enable Bluetooth.";
         if (only==MacConnection.Route.USB)
@@ -444,7 +461,7 @@ final class ShareUi {
         if (only==MacConnection.Route.INTERNET)
             reason="Check that Internet is on in Codes on your Mac. If you turned it off and on, set up internet again on this phone.";
         if (only==MacConnection.Route.WIFI)
-            reason="The Mac didn’t answer over Wi-Fi. Campus networks can block nearby devices. Try Bluetooth.";
+            reason="The Mac didn’t answer over Wi-Fi. Campus networks can block nearby devices. Try internet sharing.";
         issue.setText(reason);
         connection(Connection.UNREACHABLE);
         touch(test,retry);

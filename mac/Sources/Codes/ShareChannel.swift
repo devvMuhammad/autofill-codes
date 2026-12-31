@@ -23,6 +23,8 @@ import Network
     private let radio: CBL2CAPChannel?
     private let input: InputStream?
     private let output: OutputStream?
+    private var relayWrite: ((Data,Bool) -> Void)?
+    private var relayClose: ((Bool) -> Void)?
     private var reader: ((Data, Bool) -> Void)?
     private var queue = Data()
     private var finish = false
@@ -35,6 +37,7 @@ import Network
     }
     var ready: Bool {
         guard !stopped else { return false }
+        if relayWrite != nil { return true }
         if let tcp { if case .ready = tcp.state { return true }; return false }
         return input?.streamStatus == .open
     }
@@ -64,7 +67,28 @@ import Network
         radio = nil
     }
 
+    init(relay: @escaping (Data,Bool) -> Void, close: @escaping (Bool) -> Void) {
+        tcp = nil
+        radio = nil
+        input = nil
+        output = nil
+        kind = .internet
+        relayWrite = relay
+        relayClose = close
+    }
+
+    // WebSocket messages preserve frame boundaries. There is only one
+    // outstanding read, so unsolicited data cannot become a second request.
+    func receiveRelay(_ data: Data) {
+        guard !stopped, !finish else { return }
+        guard relayWrite != nil, let reader, (1...256).contains(data.count),
+              data.last == 10, !data.dropLast().contains(10) else { cancel(); return }
+        self.reader = nil
+        reader(data,false)
+    }
+
     func start() {
+        if relayWrite != nil { return }
         if let tcp {
             tcp.stateUpdateHandler = { [weak self] state in
                 switch state {
@@ -87,6 +111,9 @@ import Network
         guard !stopped else { return }
         stopped = true
         reader = nil
+        relayClose?(finish)
+        relayClose = nil
+        relayWrite = nil
         queue.removeAll()
         tcp?.stateUpdateHandler = nil
         tcp?.cancel()
@@ -103,6 +130,7 @@ import Network
     func send(_ bytes: Data, final: Bool = false) {
         guard !stopped, !finish else { return }
         finish = final
+        if let relayWrite { relayWrite(bytes,final); return }
         if let tcp {
             tcp.send(content: bytes, completion: .contentProcessed { [weak self] error in
                 if error != nil || final { Task { @MainActor in self?.cancel() } }

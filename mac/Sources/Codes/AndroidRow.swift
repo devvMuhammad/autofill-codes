@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor struct AndroidRow: View {
     @ObservedObject var share: ShareLink
+    @State private var pairingQR = false
     @State private var removing = false
     @State private var authorizingInternet = false
 
@@ -32,6 +33,7 @@ import SwiftUI
                                 Button("Reconnect USB…") { share.begin(reconnectUSB: true) }
                             }
                             if share.usb.available { Button("Update Codes Share…") { share.begin(update: true) } }
+                            Button("Pair with QR Code…") { pairingQR = true }
                             Button("Pair over Bluetooth…") { share.beginBluetooth() }
                             Button("Pair over Wi-Fi…") { share.beginWireless() }
                             if share.usb.available { Button("Replace phone by USB…") { share.begin() } }
@@ -39,9 +41,10 @@ import SwiftUI
                         } label: { Image(systemName: "ellipsis.circle") }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Manage phone")
                     } else {
-                        Button("Pair over Bluetooth") { share.beginBluetooth() }
+                        Button("Pair with QR Code") { pairingQR = true }
                             .fixedSize().buttonStyle(.borderedProminent)
                         Menu {
+                            Button("Pair over Bluetooth…") { share.beginBluetooth() }
                             Button("Pair over Wi-Fi…") { share.beginWireless() }
                             if share.usb.available { Button("Pair over USB…") { share.begin() } }
                         } label: { Image(systemName: "ellipsis.circle") }
@@ -49,7 +52,7 @@ import SwiftUI
                     }
                 }
             }
-            if share.phase != .idle {
+            if share.phase != .idle && !pairingQR {
                 HStack(spacing: 8) {
                     switch share.phase {
                     case .scanning, .installing, .approval, .unauthorized, .missing, .offline, .multiple:
@@ -74,11 +77,14 @@ import SwiftUI
                 }.padding(.leading,32)
             }
         }
-        .alert("Enable internet fallback?", isPresented: $authorizingInternet) {
+        .sheet(isPresented:$pairingQR, onDismiss:{ share.cancelSetup() }) {
+            PairingSheet(share:share)
+        }
+        .alert("Enable internet sharing?", isPresented: $authorizingInternet) {
             Button("Cancel", role: .cancel) {}
             Button("Enable Internet") { share.enableInternet(true) }
         } message: {
-            Text("Codes keeps an internet connection open while receiving. If a direct connection fails, an iroh relay can carry encrypted traffic and see connection metadata such as IP addresses. Finish setup in Codes Share over Bluetooth, Wi-Fi or USB.")
+            Text("Codes keeps a connection open to a Cloudflare relay while receiving. Your phone may try it alongside local connections. Codes are end-to-end encrypted. The relay can see IP addresses and timing. Finish setup in Codes Share over Bluetooth, Wi-Fi or USB.")
         }
         .alert("Forget this phone?", isPresented: $removing) {
             Button("Cancel", role: .cancel) {}
@@ -87,11 +93,14 @@ import SwiftUI
     }
 
     private var detail: String {
+        if pairingQR { return "Pair with Codes Share on Android." }
         switch share.phase {
         case .idle:
-            if let problem = share.problem { return problem }
+            if let problem = share.problem {
+                return share.internetStatus == .ready ? "Internet ready. Local Wi-Fi unavailable." : problem
+            }
             if share.paused && share.paired { return "Sharing paused. Your pairing is saved." }
-            if share.paired && !share.listening { return "Starting Android sharing…" }
+            if share.paired && !share.listening && share.internetStatus != .ready { return "Starting Android sharing…" }
             if share.paired {
                 if share.internetEnabled && share.internetStatus != .ready {
                     return "Internet · " + share.internetStatus.rawValue
@@ -100,12 +109,12 @@ import SwiftUI
                     return "Bluetooth · " + share.nearbyStatus.rawValue
                 }
                 if share.tested, let route = share.lastTest { return "Connection tested over " + route.rawValue + "." }
-                if share.internetEnabled { return "Internet ready. Enable it in Codes Share → Connections." }
+                if share.internetEnabled { return "Internet ready. Test it in Codes Share → Connections." }
                 return share.nearbyEnabled ? "Bluetooth ready. Tap Test connection on your phone." :
                     "Choose SMS, WhatsApp or Telegram in Codes Share."
             }
             return share.usb.available ? "SMS, WhatsApp and Telegram codes." :
-                "Install CodesShare.apk on Android 12+ for SMS, WhatsApp and Telegram codes."
+                "Install Codes Share on Android 12+."
         case .scanning: return "Checking USB…"
         case .missing: return "Connect your phone with a USB data cable. On Android 12+, enable USB debugging in Developer options."
         case .unauthorized: return "Unlock your phone and approve USB debugging for this Mac. Only approve a Mac you trust."
@@ -121,7 +130,7 @@ import SwiftUI
                 if share.nearbyStatus != .ready { return "Bluetooth · " + share.nearbyStatus.rawValue }
                 return "Open Codes Share and tap Pair over Bluetooth within 90 seconds. Keep your phone nearby."
             }
-            if share.wireless { return "Tap Pair over Wi-Fi in Codes Share within 90 seconds. If Wi-Fi blocks discovery, pair over Bluetooth." }
+            if share.wireless { return "Tap Pair over Wi-Fi in Codes Share within 90 seconds. If Wi-Fi blocks discovery, pair with a QR code." }
             return "Keep the USB cable connected and tap Connect in Codes Share on your phone."
         case .confirm: return share.paired ? "Match the letters and digits on your phone to replace the current Codes Share pairing." : "Do the letters and digits match your phone?"
         case .error(let message): return message
@@ -129,7 +138,86 @@ import SwiftUI
             if share.wireless || share.bluetoothPairing { return "Your phone is paired. Choose code sources in Codes Share." }
             if share.updating { return "Codes Share is up to date." }
             if share.reconnectingUSB { return "USB is ready. Tap Test connection in Codes Share to verify your phone." }
-            return "Paired over USB. To unplug on restricted Wi-Fi, enable Bluetooth here and in Codes Share → Connections."
+            return "Paired over USB. To unplug on restricted Wi-Fi, enable internet sharing here and in Codes Share → Connections."
         }
+    }
+}
+
+@MainActor struct PairingSheet: View {
+    @ObservedObject var share: ShareLink
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing:16) {
+            switch share.phase {
+            case .idle:
+                symbol("qrcode.viewfinder")
+                Text("Pair with a QR code").font(.title2.bold())
+                Text("Install CodesShare.apk on Android 12+ for SMS, WhatsApp and Telegram codes. Bluetooth can stay off, even on campus Wi-Fi.")
+                Text("This enables internet sharing. Codes keeps a connection open while receiving. The Cloudflare relay can see IP addresses and timing. Only your paired devices can read the codes.")
+                    .foregroundStyle(.secondary)
+                if share.paired {
+                    Text("Your current phone stays paired until you confirm the match.").font(.callout.bold())
+                }
+            case .approval:
+                Text("Scan with Codes Share").font(.title2.bold())
+                if let invite = share.invite, let cg = invite.image() {
+                    Text("Tap Scan QR code on your Android phone. Keep this code private.")
+                    Image(decorative:cg,scale:1).interpolation(.none).resizable()
+                        .frame(width:CGFloat(cg.width * 3 / 8),height:CGFloat(cg.height * 3 / 8))
+                        .background(Color.white).padding(5).background(.white,in:RoundedRectangle(cornerRadius:10))
+                        .accessibilityLabel("Temporary Codes Share pairing code")
+                    countdown(invite)
+                } else {
+                    ProgressView().padding()
+                    Text("Connecting to the relay…").foregroundStyle(.secondary)
+                }
+            case .confirm(let fingerprint):
+                symbol("lock.shield")
+                Text("Check both devices").font(.title2.bold())
+                Text(fingerprint).font(.system(size:32,weight:.semibold,design:.monospaced))
+                    .textSelection(.disabled).padding().frame(maxWidth:.infinity)
+                    .background(Color.accentColor.opacity(0.1),in:RoundedRectangle(cornerRadius:12))
+                Text(share.paired ? "Only replace your phone if these characters match the ones on your new phone." :
+                    "Only approve this phone if the same characters appear in Codes Share.")
+                if let invite = share.invite { countdown(invite) }
+            case .success:
+                symbol("checkmark.circle.fill")
+                Text("Your phone is paired").font(.title2.bold())
+                Text("Choose your code sources in Codes Share. Tap Test connection to check the link.")
+            case .error(let message):
+                symbol("exclamationmark.triangle")
+                Text("Pairing stopped").font(.title2.bold())
+                Text(message)
+            default: EmptyView()
+            }
+            HStack {
+                Spacer()
+                if share.phase == .success {
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel") { share.cancelSetup(); dismiss() }.keyboardShortcut(.cancelAction)
+                    switch share.phase {
+                    case .idle, .error:
+                        Button("Show QR Code") { share.beginQR() }.buttonStyle(.borderedProminent)
+                    case .confirm:
+                        Button("They match") { share.acceptMatch() }.buttonStyle(.borderedProminent)
+                    default: EmptyView()
+                    }
+                }
+            }.padding(.top,6)
+        }.multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+            .frame(width:334).padding(24)
+    }
+
+    private func countdown(_ invite: PairInvite) -> some View {
+        TimelineView(.periodic(from:Date(),by:1)) { context in
+            Text("Expires in \(max(0,Int(ceil(invite.expires.timeIntervalSince(context.date)))))s")
+                .monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName:name).font(.system(size:38)).foregroundStyle(Color.accentColor)
     }
 }

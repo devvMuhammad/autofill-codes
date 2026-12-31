@@ -1,5 +1,9 @@
 package app.codes.share;
 
+import javax.crypto.Cipher;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,6 +33,15 @@ final class MacRoute {
         String pub = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString(java.util.Arrays.copyOfRange(data,2,93));
         return new Invite(data[1] & 255,name+".local",pub);
+    }
+
+    static void verify(SecretKey key,byte[] challenge) throws Exception {
+        if (challenge.length!=32) throw new java.io.IOException();
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,challenge,0,12));
+        c.updateAAD("Codes route proof v1".getBytes(StandardCharsets.US_ASCII));
+        if (!java.security.MessageDigest.isEqual("mac1".getBytes(StandardCharsets.US_ASCII),c.doFinal(challenge,12,20)))
+            throw new java.io.IOException();
     }
 
     static List<String> addresses(String host, String ip, boolean usb) {

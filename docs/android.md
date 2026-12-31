@@ -2,18 +2,31 @@
 
 [← Back to Codes](../README.md)
 
-This guide covers Codes 0.8.3 and Codes Share 1.8.1 on Android 12 or later. Install the separate **Codes Share APK** on your phone. The combined beta includes the same file at `Android/CodesShare.apk`. To update, install the newer APK from the same signer over the existing app. Uninstalling removes your saved pairing.
+This guide covers Codes 0.9.0 and Codes Share 1.9.0 on Android 12 or later. Install the separate **Codes Share APK** on your phone. The combined beta includes the same file at `Android/CodesShare.apk`. To update, install the newer APK from the same signer over the existing app. Uninstalling removes your saved pairing.
+
+## Pair with a QR code
+
+Use this on campus or guest Wi-Fi. Each device needs internet access to the relay, even if they are beside each other. The phone can also use mobile data. Bluetooth can stay off, and the devices can be on different networks.
+
+1. In **Codes → Settings → Android**, choose **Pair with QR Code**. If a phone is already saved, look under **⋯**. Read the internet sharing notice and click **Show QR Code**.
+2. On Android, tap **Scan QR code** in Codes Share, or choose it under **⋯**. Allow the camera and point it at the Mac. You can also use **Open QR image**. The app reads the image on your phone. Keep the QR private and delete any copy after use.
+3. Check the Mac name and tap **Connect**. Compare all eight characters on both devices. Click **They match** on the Mac only if they agree. Cancel an unexpected request. The QR expires after 90 seconds, including the comparison.
+4. Tap **Choose sources**. All sources start off. Enable what you want, then choose **Connections → Test internet**. **Test connection** checks whichever route answers first.
+
+Pairing by QR enables internet sharing on both devices. With Codes running and your Mac awake, the Mac stays connected to the relay. The phone connects on demand and can reuse a successful connection for up to 45 seconds between requests. The setup address stops working after confirmation. The phone receives a separate address inside the encrypted response. Canceling before approval keeps the old pairing. Confirming a replacement disconnects the previous phone and resets source choices.
+
+For local-only sharing, choose Bluetooth or Wi-Fi under **⋯** on the Mac and select the same method in Codes Share. If you already have a working local connection, you can [add internet sharing](#use-internet-fallback) without replacing the pairing.
 
 ## Pair over Bluetooth
 
 Use Bluetooth when the devices are nearby, including on campus or guest Wi-Fi. You can leave both devices on their usual networks. No USB cable or internet connection is required.
 
-1. Choose **Codes → Settings → Android → Pair over Bluetooth** on the Mac. If the Mac still has a saved phone, choose **⋯ → Pair over Bluetooth…** instead.
+1. Choose **Codes → Settings → Android → ⋯ → Pair over Bluetooth…** on the Mac.
 2. Tap **Pair over Bluetooth** in Codes Share. Allow Bluetooth on the Mac and Nearby devices on Android. The Mac shares a temporary public key for up to 90 seconds.
 3. Check the Mac name and tap **Connect**. Compare the characters on both screens. Click **They match** on the Mac only if they agree. Cancel an unexpected prompt.
 4. Choose your sources and tap **Test connection**. For a Bluetooth-only check, use **Connections → Test Bluetooth**.
 
-**Only see Find a Mac?** Install the latest Codes Share APK over the old version. The welcome screen after **Forget Mac** has the same two choices as a new install. Older Mac builds put them under **Connect**.
+**Only see Find a Mac?** Install the latest Codes Share APK over the old version. The welcome screen after **Forget Mac** has the same three choices as a new install. Older Mac builds put them under **Connect**.
 
 **Already paired over Wi-Fi or USB?** Keep the pairing. Choose **Settings → Android → ⋯ → Enable Bluetooth…** on the Mac, then **Connections → Enable Bluetooth → Enable and test** on the phone. Allow the requested permissions. You can now unplug and check for **Connected via Bluetooth**.
 
@@ -22,12 +35,12 @@ You can also [pair over Wi-Fi](#pair-over-wi-fi) or [connect over USB](#connect-
 ## Your phone dashboard
 
 <p align="center">
-  <img src="images/android-pairing.png" width="247" alt="The Codes Share welcome screen with Pair over Bluetooth and Pair over Wi-Fi buttons.">
+  <img src="images/android-pairing.png" width="247" alt="Codes Share offers Scan QR code first, then Pair over Bluetooth and Pair over Wi-Fi.">
   &nbsp;&nbsp;
-  <img src="images/android-home.png" width="247" alt="A sample Mac and the SMS, WhatsApp and Telegram switches on the dark dashboard.">
+  <img src="images/android-home.png" width="247" alt="The dashboard shows Connected via internet and the SMS, WhatsApp and Telegram switches turned off.">
 </p>
 
-**Paired** means your Mac is saved. Tap **Test connection** to check whether it can respond right now. A successful test names the connection that answered. Open **Connections** to test a specific route. The phone tries available local connections first.
+**Paired** means your Mac is saved. Tap **Test connection** to check whether it can respond right now. A successful test names the connection that answered. Open **Connections** to test a specific route. The phone tries enabled connections in parallel. It sends each request on a single route.
 
 Tap a row under **Code sources** to turn it on or off. If a permission is missing, the row shows **Permission needed**. Use **Share a code manually** to see how to send a single code without enabling a source.
 
@@ -60,19 +73,23 @@ Use a trusted Wi-Fi network that lets devices communicate with each other.
 
 ## Use internet fallback
 
-Internet fallback starts off. Enable it if you want to receive codes when the phone is out of Bluetooth range and the devices cannot connect over local Wi-Fi. Keep the Mac awake with Codes running and receiving enabled.
+QR pairing turns this on as part of setup. If you paired locally, it starts off. Follow these steps to add it to an existing pairing. Keep the Mac awake with Codes running and receiving enabled.
 
 1. Test the existing Bluetooth, Wi-Fi or USB connection first.
 2. In Mac Settings, choose **Android → ⋯ → Enable Internet…** and confirm. Wait for the Mac to report that it’s ready.
 3. On Android, choose **Connections → Enable internet → Enable and test**. The phone gets the connection details over the authenticated local connection. Use **Connections → Test internet** to check this route independently.
 
-Codes Share gives local connections a head start. When internet fallback is enabled it can also use mobile data and [iroh](https://docs.iroh.computer/deployment/security-privacy) to connect directly or through a relay. A relay can see network details such as IP addresses and connection activity. The paired devices encrypt the offers and codes. The phone keeps the connection details encrypted and the Mac stores its internet key in Keychain.
+With internet enabled, the phone can contact the relay even if another connection wins. This may use mobile data. New enrollments use outgoing secure WebSocket connections on TCP port 443 to `codes-relay.mamjad.dev`. Both sides meet at a [Cloudflare Worker](../relay/README.md) with a separate Durable Object for each Mac. If a network blocks the relay or WebSockets, use an allowed network or a local option. The relay has no queue for offline delivery.
+
+Offers and codes stay end-to-end encrypted. The relay can see routing credentials, IP addresses, message sizes and timing. It has no pairing key. The phone encrypts its routing ticket with a key in Android Keystore. The Mac saves the pairing and internet credentials together in Keychain.
+
+Saved [iroh](https://docs.iroh.computer/deployment/security-privacy) pairings continue to use their existing connection. To switch, update both apps, disable internet sharing on both, then repeat enrollment over a trusted local connection. You can also start a new QR pairing and select your sources again.
 
 To revoke access, choose **Turn Off Internet** on the Mac. Choose **Turn off internet fallback** on the phone to remove the saved connection details. After revoking access on the Mac, repeat the setup on both devices to reconnect.
 
 ## Connect over USB
 
-The personal Mac build from 0.7.2 and Codes Share 1.6.1 support pairing and receiving through the cable. This works even if campus or guest Wi-Fi isolates devices. The shareable beta supports Bluetooth, Wi-Fi and optional internet fallback. USB tooling is included only in the personal Mac build.
+The personal Mac build from 0.7.2 and Codes Share 1.6.1 support pairing and receiving through the cable. This works even if campus or guest Wi-Fi isolates devices. The shareable beta supports QR, Bluetooth and Wi-Fi pairing. USB tooling is included only in the personal Mac build.
 
 1. Connect one unlocked Android phone with a USB data cable. Enable USB debugging in Developer options and approve only a Mac you trust.
 2. On the Mac, choose **Settings → Android → ⋯ → Pair over USB…**. To switch an existing Wi-Fi pairing to USB, choose **⋯ → Replace phone by USB…**. Replacing a pairing resets the source switches.
@@ -80,7 +97,9 @@ The personal Mac build from 0.7.2 and Codes Share 1.6.1 support pairing and rece
 4. Tap **Connect** on your phone. Click **They match** on the Mac only if the characters on both screens agree.
 5. Tap **Choose sources → Test connection** and look for **Connected via USB**. Choose the sources you want.
 
-Keep the cable connected and debugging enabled while using USB. When finished, unplug the phone and turn off USB debugging. The pairing stays saved. Enable Bluetooth before unplugging if your Wi-Fi blocks local connections. To resume USB sharing, reconnect the cable, enable debugging and choose **Settings → Android → ⋯ → Reconnect USB…**. Confirm the phone name and tap **Test connection** on Android. This keeps your pairing and source switches.
+Keep the cable connected and debugging enabled while using USB. If Wi-Fi blocks local connections, [enable internet sharing](#use-internet-fallback) before unplugging. When finished, unplug the phone and turn off USB debugging. The pairing stays saved.
+
+To resume USB sharing, reconnect the cable, enable debugging and choose **Settings → Android → ⋯ → Reconnect USB…**. Confirm the phone name and tap **Connections → Test USB** on Android. This keeps your pairing and source switches.
 
 **Updating the app** — Connect the same phone and choose **Settings → Android → ⋯ → Update Codes Share…**. Check the device name and click **Update Codes Share**. A same-signature update preserves the pairing. An APK signed by the same developer can also be installed over the existing app.
 
@@ -98,13 +117,15 @@ Anyone using your unlocked paired Mac can request an offered code. Codes Share s
 
 ## Share a code yourself
 
-Select a single code with 4–8 letters or digits. Keep the original case. Tap **Share → Codes Share**, confirm the destination and choose **Send code**. On the Mac, press your shortcut and choose **Shared code**. The code goes directly to the paired Mac and stays available for 30 seconds. Whole messages are rejected.
+Select a single code with 4–8 letters or digits. Keep the original case. Tap **Share → Codes Share**, confirm the destination and choose **Send code**. On the Mac, press your shortcut and choose **Shared code**. The encrypted code goes to the paired Mac and stays available for 30 seconds. Whole messages are rejected.
 
 ## Connection help
 
+- **QR expired** — Check automatic date and time on both devices. Show a fresh code on the Mac, scan it and confirm before the timer ends.
+- **Internet unavailable** — Make sure both devices have completed any campus sign-in page and can reach the internet. Check **Connections → Test internet** on the phone and the Android status in Mac settings. A green local connection test alone does not test the relay.
 - **Can’t find the Mac** — Check macOS Local Network permission and open **Pair over Wi-Fi** on the Mac before tapping **Pair over Wi-Fi**. Discovery uses Bonjour for up to 90 seconds.
-- **Campus or guest Wi-Fi** — Even with the same Wi-Fi name, the network can block local discovery or direct communication. Use [Bluetooth](#pair-over-bluetooth), or try a trusted private network or your phone’s personal hotspot. Keep the existing pairing when changing networks.
+- **Campus or guest Wi-Fi** — Even with the same Wi-Fi name, the network can block local discovery or direct communication. Use [QR pairing](#pair-with-a-qr-code) or [Bluetooth](#pair-over-bluetooth). Keep the existing pairing when changing networks.
 - **Bluetooth fails** — Check that Bluetooth is on, Codes has Bluetooth permission on the Mac and Codes Share has Nearby devices permission on Android. For a saved pairing use **Connections → Test Bluetooth**. For a new pairing reopen the 90-second setup window on the Mac.
 - **No USB phone** — Check the cable, unlock the phone, and disconnect other USB phones.
-- **Connection interrupted** — Codes retries listening on the Mac. The phone tries the last address and the Mac’s local hostname. If an offer expires or the phone sleeps, share the code manually or request a new code. Pair again if your Mac’s local hostname changes.
+- **Connection interrupted** — The Mac reconnects automatically. The phone tries enabled connections on its next request. If an offer expires or Android stops the app, share the code manually or request a new code. A changed Mac hostname affects local Wi-Fi discovery. Internet sharing keeps its saved address.
 - **Pause or remove** — Use the Android switch in Mac settings to pause receiving. Choose **Forget phone…** on the Mac and **⋯ → Forget Mac** in Codes Share to remove both saved pairing keys.

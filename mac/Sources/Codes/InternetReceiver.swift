@@ -2,9 +2,8 @@ import Foundation
 import Network
 import CryptoKit
 
-/// Internet access is opt-in. An iroh endpoint forwards only to a private
-/// Unix socket owned by this receiver. There is no remote pairing, general
-/// TCP proxy, shell, notification feed, or access to the other code sources.
+/// New enrollments use the edge relay. Older saved identities keep their
+/// original iroh endpoint until the user disables or replaces the pairing.
 @MainActor final class InternetReceiver {
     enum Status: String {
         case off = "Off", starting = "Starting", ready = "Ready"
@@ -16,6 +15,8 @@ import CryptoKit
     var onChannel: ((ShareChannel) -> Void)?
     private(set) var ticket: String?
     private var identity: String?
+    private var edge: EdgeRelay?
+    private var pathMonitor: NWPathMonitor?
     private var listener: NWListener?
     private var directory: URL?
     private var process: Process?
@@ -27,13 +28,14 @@ import CryptoKit
     private var attempts = 0
 
     static func newIdentity() -> String {
-        SymmetricKey(size: .bits256).withUnsafeBytes { bytes in
+        "desktop1." + SymmetricKey(size: .bits256).withUnsafeBytes { bytes in
             bytes.map { String(format:"%02x",$0) }.joined()
         }
     }
 
     static func validTicket(_ text: String) -> Bool {
-        (60...900).contains(text.utf8.count) && text.hasPrefix("endpoint") &&
+        if text.utf8.count == 71 && text.range(of:"^codes1\\.[0-9a-f]{64}$",options:.regularExpression) != nil { return true }
+        return (60...900).contains(text.utf8.count) && text.hasPrefix("endpoint") &&
             text.utf8.allSatisfy { (97...122).contains($0) || (50...55).contains($0) }
     }
 
@@ -45,20 +47,62 @@ import CryptoKit
     }
 
     func start(identity: String) {
-        guard self.identity != identity || (listener == nil && retry == nil) else { return }
+        guard self.identity != identity || (edge == nil && listener == nil && retry == nil) else { return }
         stop()
-        guard identity.range(of: "^[0-9a-f]{64}$",options:.regularExpression) != nil,
-              FileManager.default.isExecutableFile(atPath: executable.path) else {
+        guard EdgeRelay.ticket(identity) != nil ||
+              (identity.utf8.count == 64 && identity.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil &&
+               FileManager.default.isExecutableFile(atPath: executable.path)) else {
             onStatus?(.unavailable)
             return
         }
         self.identity = identity
+        if EdgeRelay.ticket(identity) != nil {
+            // Keep watching while disconnected. A path coming back should
+            // bypass even a long exponential backoff from a campus outage.
+            let monitor = NWPathMonitor()
+            pathMonitor = monitor
+            monitor.pathUpdateHandler = { [weak self,weak monitor] path in
+                guard path.status == .satisfied else { return }
+                Task { @MainActor in
+                    guard let self,let monitor,self.pathMonitor === monitor else { return }
+                    if let retry = self.retry {
+                        retry.cancel()
+                        self.retry = nil
+                        self.attempts = 0
+                        self.listen()
+                    } else { self.edge?.ping() }
+                }
+            }
+            monitor.start(queue:.main)
+        }
         listen()
     }
 
     private func listen() {
-        guard identity != nil else { return }
+        guard let identity else { return }
         onStatus?(.starting)
+        if let ticket = EdgeRelay.ticket(identity) {
+            let client = EdgeRelay()
+            edge = client
+            client.connected = { [weak self, weak client] in
+                guard let self, let client, self.edge === client else { return }
+                self.ticket = ticket
+                self.attempts = 0
+                self.onStatus?(.ready)
+            }
+            client.incoming = { [weak self, weak client] channel in
+                guard let self, let client, self.edge === client, let handler = self.onChannel else {
+                    channel.cancel(); return
+                }
+                handler(channel)
+            }
+            client.disconnected = { [weak self, weak client] in
+                guard let self, let client, self.edge === client else { return }
+                self.failed()
+            }
+            client.start(identity)
+            return
+        }
         do {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codes-" + UUID().uuidString.prefix(16))
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -150,9 +194,10 @@ import CryptoKit
 
     private func failed() {
         shutdown()
-        guard identity != nil else { return }
+        guard let identity else { return }
         onStatus?(.waiting)
-        let delay = ShareLink.retryDelay(attempts+1)
+        guard self.identity == identity else { return }
+        let delay = ShareLink.retryDelay(attempts)
         attempts += 1
         retry = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: delay*1_000_000_000) } catch { return }
@@ -165,6 +210,9 @@ import CryptoKit
         retry?.cancel()
         retry = nil
         ticket = nil
+        let old = edge
+        edge = nil
+        old?.stop()
         readingShortTicket = false
         buffer.removeAll()
         output?.fileHandleForReading.readabilityHandler = nil
@@ -180,6 +228,8 @@ import CryptoKit
 
     func stop() {
         identity = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
         attempts = 0
         shutdown()
         onStatus?(.off)

@@ -21,6 +21,12 @@ public final class ShareActivity extends Activity {
     private ShareUi ui;
     private boolean pairing, active, wireless, home, returnHome, usb;
     private MacDiscovery discovery;
+    private QrScanner scanner;
+    private PairQr invite;
+    private String approvedTicket;
+    private boolean scanning, picking;
+    private int scanGeneration;
+    private static final int CAMERA = 4, PICK_QR = 5;
     private Thread nearbyScan;
     private BluetoothMac.Setup nearbySetup;
     private String host, fallback, code, fingerprint;
@@ -89,16 +95,17 @@ public final class ShareActivity extends Activity {
         ui.begin(false,null);
         ui.symbol(R.drawable.alert,true);
         ui.title("Set up again","Open Android settings in Codes on your Mac to start a new pairing.");
-        ui.pairingChoices(this::startNearbySetup,this::findMac);
+        ui.pairingChoices(this::startQr,this::startNearbySetup,this::findMac);
     }
 
     private void welcome() {
+        clearQr();
         home = returnHome = usb = wireless = pairing = false;
         pairedAlias = host = fallback = code = fingerprint = null;
         publicKey = null;
         key = null;
         ui.begin(false,this::help);
-        ui.welcome(this::startNearbySetup,this::findMac);
+        ui.welcome(this::startQr,this::startNearbySetup,this::findMac);
     }
 
     // The dispatcher handles Back from Android 13 onward.
@@ -110,6 +117,7 @@ public final class ShareActivity extends Activity {
             if (discovery != null) discovery.stop();
             discovery = null;
             cancelNearbyScan();
+            clearQr();
             pairing = wireless = false;
             if (returnHome) {
                 try { loadMac(); startPage(); } catch (Exception e) { unavailable(); }
@@ -121,6 +129,122 @@ public final class ShareActivity extends Activity {
         if (nearbyScan!=null) nearbyScan.interrupt();
         nearbyScan=null;
         nearbySetup=null;
+    }
+
+    private void stopCamera() {
+        if (scanner != null) scanner.close();
+        scanner = null;
+    }
+
+    private void clearQr() {
+        stopCamera();
+        scanGeneration++;
+        scanning = picking = false;
+        invite = null;
+        approvedTicket = null;
+    }
+
+    private void startQr() {
+        if (active) return;
+        if (home) returnHome = true;
+        if (discovery != null) discovery.stop();
+        discovery = null;
+        cancelNearbyScan();
+        clearQr();
+        home = usb = pairing = false;
+        wireless = scanning = true;
+        ui.begin(false,null);
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            openCamera();
+        else requestPermissions(new String[]{android.Manifest.permission.CAMERA},CAMERA);
+    }
+
+    private void openCamera() {
+        if (!scanning || picking || scanner != null || isDestroyed() || isFinishing()) return;
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            cameraUnavailable();
+            return;
+        }
+        scanner = new QrScanner(ui.camera(this::pickImage,this::back),text -> {
+            if (text == null) cameraUnavailable(); else scanned(text);
+        });
+    }
+
+    private void cameraUnavailable() {
+        clearQr();
+        ui.begin(false,null);
+        ui.symbol(R.drawable.qr,false);
+        ui.title("Use a QR image","Allow camera access to scan directly, or open a fresh QR image from Codes on your Mac. Images are processed only on this phone.");
+        ui.actions("Open QR image",this::pickImage,"Cancel",this::back);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickImage() {
+        stopCamera();
+        scanning = picking = true;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*").putExtra(Intent.EXTRA_LOCAL_ONLY,true),PICK_QR);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            qrProblem("Image picker unavailable","Allow camera access to scan the code, or pair over a local connection.");
+        }
+    }
+
+    @Override @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request!=PICK_QR || !picking || !scanning) return;
+        if (result!=RESULT_OK || data==null) {
+            picking=false;
+            openCamera();
+            return;
+        }
+        final int generation=scanGeneration;
+        ui.begin(false,null);
+        ui.title("Reading QR image","Checking the invitation on this phone.");
+        ui.waiting();
+        ui.actions(null,null,"Cancel",this::back);
+        new Thread(() -> {
+            String text=null;
+            try { text=QrScanner.image(getApplicationContext(),data.getData()); }
+            catch (IOException | RuntimeException ignored) {}
+            final String decoded=text;
+            runOnUiThread(() -> {
+                if (generation==scanGeneration && picking && !isDestroyed() && !isFinishing()) scanned(decoded);
+            });
+        },"Codes QR image").start();
+    }
+
+    private void scanned(String text) {
+        clearQr();
+        if (text==null) {
+            qrProblem("Can’t read this image","Choose a clear image of the whole QR code, including its white border, or scan the Mac screen.");
+            return;
+        }
+        try {
+            PairQr qr=PairQr.parse(text,System.currentTimeMillis()/1000);
+            prepareKey(qr.publicKey);
+            invite=qr;
+            host=qr.host;
+            fallback="";
+            pairing=true;
+            startPage();
+        } catch (PairQr.Stale e) {
+            qrProblem("Check the time","Show a fresh QR code in Codes on your Mac. Each code lasts 90 seconds. Check the time on both devices.");
+        } catch (IOException e) {
+            qrProblem("Check the QR code","Use the pairing code from Codes → Settings → Android on your Mac.");
+        } catch (Exception e) {
+            qrProblem("Can’t prepare pairing","Check for updates on both devices and try pairing again.");
+        }
+    }
+
+    private void qrProblem(String title,String message) {
+        clearQr();
+        pairing=false;
+        ui.begin(false,null);
+        ui.symbol(R.drawable.qr,true);
+        ui.title(title,message);
+        ui.actions("Try again",this::startQr,"Cancel",this::back);
     }
 
     private void startNearbySetup() {
@@ -218,8 +342,8 @@ public final class ShareActivity extends Activity {
             @Override public void failed() {
                 ui.begin(false,ShareActivity.this::help);
                 ui.symbol(R.drawable.wifi,true);
-                ui.title("Can’t find your Mac","Campus and guest Wi-Fi can block nearby devices. Choose Pair over Bluetooth on your Mac and here, or retry with Pair over Wi-Fi open.");
-                ui.actions("Pair over Bluetooth",ShareActivity.this::startNearbySetup,"Retry Wi-Fi",ShareActivity.this::findMac);
+                ui.title("Can’t find your Mac","Campus Wi-Fi can block nearby devices. Choose Pair with QR Code on your Mac or retry with Pair over Wi-Fi open.");
+                ui.actions("Scan QR code",ShareActivity.this::startQr,"Retry Wi-Fi",ShareActivity.this::findMac);
             }
         });
         discovery.start();
@@ -248,7 +372,8 @@ public final class ShareActivity extends Activity {
             ui.hero();
             ui.title(replace ? "Replace your Mac?" : "Connect this Mac?",
                 "Only continue if you started setup on this Mac. " +
-                (usb ? "Keep the USB cable connected. " : "") +
+                (invite!=null ? "This enables internet sharing and may use mobile data. Codes are end-to-end encrypted. The Cloudflare relay can see IP addresses and timing. " :
+                    usb ? "Keep the USB cable connected. " : "") +
                 (replace ? "This replaces your current pairing and turns off all sources." :
                     "You’ll choose which sources to enable after pairing."));
             ui.deviceName(macName(),null);
@@ -278,8 +403,8 @@ public final class ShareActivity extends Activity {
     private void connections() {
         if (active || !sameMac()) return;
         boolean nearby=prefs.getBoolean(BluetoothMac.ENABLED,false);
-        ui.openSheet(R.drawable.bluetooth,"Connections",
-            "Codes picks one available connection for each request. Test a specific connection even with a cable attached.",false);
+        ui.openSheet(R.drawable.globe,"Connections",
+            "Codes tries enabled connections together and sends each request over the first one that responds. Test any connection below.",false);
         if (nearby && BluetoothMac.permitted(this)) {
             ui.sheetAction(R.drawable.bluetooth,"Test Bluetooth",false,() -> submit(MacConnection.Route.BLUETOOTH));
             ui.sheetAction(R.drawable.close,"Turn off Bluetooth sharing",false,() -> {
@@ -305,7 +430,7 @@ public final class ShareActivity extends Activity {
 
     private void enableInternet() {
         ui.openSheet(R.drawable.globe,"Connect from anywhere",
-            "Enable Internet in Codes → Settings → Android → ⋯ on the Mac first. Keep Bluetooth, Wi-Fi or USB connected during setup.\n\nWhen nearby connections fail, Codes Share can use mobile data and an iroh relay. The relay can see network details such as IP addresses. Codes stay encrypted.",false);
+            "Enable Internet in Codes → Settings → Android → ⋯ on the Mac first. Keep Bluetooth, Wi-Fi or USB connected during setup.\n\nCodes Share may try the internet alongside local connections and use mobile data. The relay can see IP addresses and timing. Codes stay end-to-end encrypted.",false);
         ui.confirm("Enable and test",false,() -> {
             if (!sameMac() || active) return;
             active=true;
@@ -357,10 +482,12 @@ public final class ShareActivity extends Activity {
 
     private void manage() {
         if (active) return;
-        ui.openSheet(R.drawable.laptop,macName(),usb ?
+        ui.openSheet(R.drawable.laptop,macName(),prefs.contains(InternetMac.ENTRY) ?
+            "Internet sharing is on. The Mac can receive while it’s awake and Codes is running." : usb ?
             "Use the same Wi-Fi or connect the cable and choose Reconnect USB in Codes on your Mac." :
-            "Paired with this phone. Keep both devices on the same Wi-Fi.",false);
-        ui.sheetAction(R.drawable.bluetooth,"Connections",false,this::connections);
+            "Paired with this phone. Choose Connections to see available routes.",false);
+        ui.sheetAction(R.drawable.globe,"Connections",false,this::connections);
+        ui.sheetAction(R.drawable.qr,"Scan QR code",false,this::startQr);
         ui.sheetAction(R.drawable.bluetooth,"Pair over Bluetooth",false,this::startNearbySetup);
         ui.sheetAction(R.drawable.wifi,"Pair another Mac",false,this::findMac);
         ui.sheetAction(R.drawable.unlink,"Forget Mac",true,() -> {
@@ -382,7 +509,7 @@ public final class ShareActivity extends Activity {
 
     private void help() {
         ui.openSheet(R.drawable.shield,"How sharing works",
-            "Press your Codes shortcut in a verification field on your Mac. Anyone using that Mac can request an offered code for 30 seconds.\n\nOnly the source is announced by default. Messages stay on your phone. Optional SMS matching adds the website and digit count.\n\nKeep Codes running on your Mac. Use Bluetooth, the same Wi-Fi or a paired USB cable.",false);
+            "Press your Codes shortcut in a verification field on your Mac. Anyone using that Mac can request an offered code for 30 seconds.\n\nOnly the source is announced by default. Messages stay on your phone. Optional SMS matching adds the website and digit count.\n\nKeep Codes running on your Mac. Pair by QR to use the internet when campus Wi-Fi blocks local connections.",false);
         ui.confirm("Got it",false,() -> {});
     }
 
@@ -452,8 +579,14 @@ public final class ShareActivity extends Activity {
         ui.refreshSources();
     }
 
+    @Override protected void onPause() {
+        stopCamera();
+        super.onPause();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        if (scanning && !picking) openCamera();
         if (!home || !sameMac()) return;
         if (PhoneOffer.WHATSAPP.equals(awaiting) || PhoneOffer.TELEGRAM.equals(awaiting)) finishPermission();
         else ui.refreshSources();
@@ -464,6 +597,7 @@ public final class ShareActivity extends Activity {
         if (request==1) finishPermission();
         if (request==2) completeBluetooth();
         if (request==3) findNearby();
+        if (request==CAMERA && scanning) openCamera();
     }
 
     private boolean forget() {
@@ -492,10 +626,21 @@ public final class ShareActivity extends Activity {
         store.setEntry(alias, new KeyStore.SecretKeyEntry(key),
             new KeyProtection.Builder(KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
-        if (!prefs.edit().clear().putString("alias",alias).putString("host",host).putString("ip",fallback)
-                .putBoolean(MacRoute.USB_ENABLED,usb).putBoolean(BluetoothMac.ENABLED,nearbySetup!=null).commit()) {
+        try {
+            SharedPreferences.Editor change=prefs.edit().clear().putString("alias",alias)
+                .putString("host",host).putString("ip",fallback)
+                .putBoolean(MacRoute.USB_ENABLED,usb).putBoolean(BluetoothMac.ENABLED,nearbySetup!=null);
+            SecretKey saved=(SecretKey)store.getKey(alias,null);
+            if (invite!=null) {
+                if (!PairQr.validTicket(approvedTicket)) throw new IOException();
+                change.putString(InternetMac.ENTRY,InternetMac.seal(approvedTicket,saved))
+                      .putBoolean(InternetMac.VERIFY,true);
+            }
+            if (isFinishing() || isDestroyed() || !change.commit()) throw new IOException();
+            key=saved;
+        } catch (Exception e) {
             removeKey(alias);
-            throw new IOException();
+            throw e;
         }
         PhoneOffer.cancelAll();
         BluetoothMac.clear();
@@ -550,19 +695,28 @@ public final class ShareActivity extends Activity {
         }
         ui.begin(false,null);
         if (!success) {
+            if (invite!=null) {
+                clearQr();
+                pairing=false;
+                ui.symbol(R.drawable.qr,true);
+                ui.title("Pairing stopped","Check that both devices are online. Show a fresh QR code in Codes on your Mac and scan it again.");
+                ui.actions("Scan again",this::startQr,"Cancel",this::back);
+                return;
+            }
             if (nearbySetup!=null) { pairing=false; nearbyMissing(); return; }
             ui.symbol(R.drawable.wifi,true);
             ui.title("Couldn’t connect",!pairing ?
-                "Check that your Mac is awake and receiving. Open Connections in Codes Share to test Bluetooth or Wi-Fi." :
+                "Check that your Mac is awake and receiving. Open Connections in Codes Share to test the link." :
                 usb ? "Check your cable and keep Codes open. If you unplugged your phone, restart USB setup on your Mac." :
-                "Keep Pair over Wi-Fi open on your Mac. If this network blocks nearby devices, choose Pair over Bluetooth on both devices.");
+                "Keep Pair over Wi-Fi open on your Mac. If this network blocks nearby devices, pair with a QR code.");
             if (pairing && usb) ui.actions("Done",this::finish,null,null);
             else ui.actions("Try again",pairing ? this::findMac : this::submit,"Cancel",this::back);
         } else if (pairing) {
             ui.symbol(R.drawable.check,false);
-            ui.title("Connected",(byCable ? "To unplug on campus Wi-Fi, enable Bluetooth on both devices under Android on your Mac and Connections here. " :
+            ui.title("Connected",(byCable ? "On campus Wi-Fi, enable internet sharing on your Mac and in Connections here before unplugging. " :
                     wireless ? "" : "Unplug the cable and turn off USB debugging. ") +
                     "Choose which codes to offer to " + macName() + ". All sources are off until you enable them.");
+            clearQr();
             pairing = wireless = false;
             nearbySetup = null;
             discovery = null;
@@ -580,15 +734,22 @@ public final class ShareActivity extends Activity {
         connection=dial;
         try (MacConnection.Dial ignored=dial) {
             if (isFinishing() || isDestroyed()) throw new IOException();
-            MacConnection s=nearbySetup!=null && pairing ? dial.setup(nearbySetup) :
+            MacConnection s=invite!=null && pairing ? dial.setup(getApplicationContext(),invite) :
+                nearbySetup!=null && pairing ? dial.setup(nearbySetup) :
                 dial.open(this,prefs,key,pairedAlias,host,fallback,usb,pairing,
                 pairing && usb ? MacConnection.Route.USB : only);
             if (isFinishing() || isDestroyed() || (!pairing && !pairedAlias.equals(prefs.getString("alias",null))))
                 throw new IOException();
-            PhoneOffer.send(s,key,s.challenge,pairing ? encode(publicKey) : "-",pairing ? "pair" :
+            PhoneOffer.send(s,key,s.challenge,pairing ? encode(publicKey) : "-",pairing ? (invite==null ? "pair" : "pair " + invite.proof) :
                 code == null ? "test" : CodeText.numeric(code) ? code : "share " + code);
             s.expires(pairing ? (s.route==MacConnection.Route.WIFI ? 65000 : 130000) : 6000);
-            PhoneOffer.expect(s.in,key,s.challenge,"OK");
+            if (pairing && invite!=null) {
+                approvedTicket=InternetMac.receive(s,key);
+                if (!PairQr.validTicket(approvedTicket) || invite.ticket.equals(approvedTicket)) throw new IOException();
+            } else {
+                PhoneOffer.expect(s.in,key,s.challenge,"OK");
+                if (!pairing) s.acknowledged();
+            }
             if (s.ip!=null) {
                 fallback=s.ip;
                 if (!pairing && pairedAlias.equals(prefs.getString("alias",null))) prefs.edit().putString("ip",fallback).apply();
@@ -600,6 +761,7 @@ public final class ShareActivity extends Activity {
     @Override protected void onDestroy() {
         getWindow().getDecorView().removeCallbacks(clearTest);
         ui.dismiss();
+        stopCamera();
         cancelNearbyScan();
         if (discovery != null) discovery.stop();
         MacConnection.Dial dial = connection;

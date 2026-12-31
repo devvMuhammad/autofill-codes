@@ -4,9 +4,14 @@ macOS 13 or later  ·  Apple silicon and Intel  ·  Optional Android 12+
 Try it in a minute
 
 1. Move Codes.app into Applications and open it. Look for the key in the
-   menu bar. This beta uses an Apple Development signature and has not
-   been notarized. macOS may block it. Install only a copy you trust.
-   Apple’s guidance is at https://support.apple.com/en-us/102445
+   menu bar. The official Codes 0.9.0 beta 1 download is signed with
+   Developer ID and notarized by Apple. Local builds may use another
+   signature. Open only copies you trust.
+
+   Updating from 0.8.3 beta 2? Choose Settings → Advanced → Install
+   update… and select the extracted Codes.app. For a development build
+   or 0.8.3 beta 1, quit Codes and replace it in Finder. If prompted,
+   choose Settings → Unlock and check Accessibility access.
 
 2. Choose Settings → Try picker. Type vpn, press Return, and look for the
    sample result in Settings. Try the arrow keys, the clock and shield,
@@ -36,24 +41,21 @@ Choose a source
   or use the QR button on a setup page. Codes are generated on the Mac.
 • Android (optional) — For SMS, WhatsApp or Telegram, install the separate
   Codes Share APK on your phone. The combined beta includes it in Android.
-  In Mac Settings choose Android → Pair over Bluetooth.
-  Tap Pair over Bluetooth on the phone and allow Nearby devices.
-  Tap Connect and confirm only if the characters on both screens match.
-  Turn on the sources you want and tap Test connection. If you prefer
-  Wi-Fi, choose Android → ⋯ → Pair over Wi-Fi on the Mac and tap
-  Pair over Wi-Fi on the phone.
-  Hidden previews may require manual sharing. SMS website matching is
-  optional.
+  In Mac Settings, choose Android → Pair with QR Code → Show QR Code.
+  In Codes Share, tap Scan QR code. Check the Mac name and tap Connect.
+  Confirm on the Mac only if all eight characters match. The QR expires
+  in 90 seconds. Choose sources and tap Test connection. Hidden previews
+  may require manual sharing. SMS website matching is optional.
 
-  Already paired? Keep the pairing. Enable Bluetooth in the Mac’s
-  Android menu and in Connections on the phone. This works even when
-  campus or guest Wi-Fi prevents devices from reaching each other.
+  QR pairing enables internet sharing and works on isolated Wi-Fi.
+  Keep both devices online and the Mac awake. The phone can use mobile
+  data. The Cloudflare relay can see IP addresses and activity. Offers
+  and codes stay encrypted between your devices.
 
-  Internet fallback starts off. To use it away from your Mac, first
-  connect locally. Enable Internet in the Mac’s Android menu, then
-  choose Connections → Enable internet on the phone. This can use
-  mobile data. An iroh relay can see IP addresses and connection
-  activity. Codes remain encrypted between paired devices.
+  For local-only pairing, open the Android ⋯ menu in Mac Settings,
+  choose Bluetooth or Wi-Fi and use the same option on your phone.
+  Already paired locally? Enable Internet on the Mac and choose
+  Connections → Enable internet on the phone while connected locally.
 
 Codes never presses Return to submit a website form. A site may submit
 on its own. Single-field fills can put the code on the local clipboard

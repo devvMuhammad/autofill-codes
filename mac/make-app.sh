@@ -2,7 +2,7 @@
 # Adapted from Bridge’s mac/make-app.sh. See NOTICE and LICENSE.bridge.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="${VERSION:-0.8.3}"
+VERSION="${VERSION:-0.9.0}"
 case "${1:-}" in
     --beta) beta=1 ;;
     "") beta=0 ;;
@@ -96,6 +96,7 @@ if (( beta )); then
     mv "$APP" "$package/Codes.app"
     cp ../docs/beta.txt "$package/START HERE.txt"
     cp ../NOTICE ../LICENSE.bridge ../LICENSE.dumbpipe Resources/Brands/SOURCES.txt "$package/Acknowledgements/"
+    cp ../share/NOTICE "$package/Acknowledgements/Android.txt"
     # Keep the Mac download independent of the optional Android companion.
     ditto -c -k --norsrc --keepParent "$package" "$staging/Mac.zip"
     ditto -x -k "$staging/Mac.zip" "$staging/verify"

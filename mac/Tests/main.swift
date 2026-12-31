@@ -322,6 +322,28 @@ func hasEmulatorRoute(_ usb: AndroidUSB, _ device: AndroidUSB.Device) async -> B
     }
     return AndroidUSB.hasRoute(routes, macPort: usb.macPort)
 }
+MainActor.assumeIsolated { testInvites() }
+if CommandLine.arguments.contains("--edge") {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds:90_000_000_000)
+            print("FAIL edge timeout")
+            exit(1)
+        }
+        Task { @MainActor in
+            do { try await testEdge() }
+            catch {
+                print("FAIL edge", type(of:error), (error as NSError).code)
+                exit(1)
+            }
+            print(failures == 0 ? "EDGE PASS" : "FAIL")
+            exit(failures == 0 ? 0 : 1)
+        }
+        app.run()
+    }
+}
 if CommandLine.arguments.contains("--share-emulator") {
     // Match and approve only in a dedicated development emulator, never on a hardware device.
     MainActor.assumeIsolated {
@@ -333,7 +355,7 @@ if CommandLine.arguments.contains("--share-emulator") {
             link.usb.apk = URL(fileURLWithPath: "../share/.build/CodesShare.apk").standardizedFileURL.path
             link.usb.testEmulator = "emulator-5572"
             var saved = ""
-            link.store = { saved = $0; return true }
+            link.store = { value,_ in saved = value; return true }
             var gotShare = false
             var gotText = false
             var sharedLetters = false
@@ -350,35 +372,56 @@ if CommandLine.arguments.contains("--share-emulator") {
                 else { print("FAIL unexpected transfer"); exit(1) }
             }
             let discovery = CommandLine.arguments.contains("--wireless")
-            let internet = CommandLine.arguments.contains("--internet")
-            if internet {
-                #if arch(arm64)
-                let arch = "aarch64"
-                #else
-                let arch = "x86_64"
-                #endif
-                link.internet.executable = URL(fileURLWithPath:"../share/.build/transport/v0.40.3/darwin-" + arch).standardizedFileURL
-            }
+            let qr = CommandLine.arguments.contains("--qr")
+            let internet = qr || CommandLine.arguments.contains("--internet")
             if discovery {
                 link.beginWireless()
                 print("Discovery started")
                 fflush(stdout)
             } else {
                 link.usb.macPort = 47854
-                link.begin()
+                if qr {
+                    link.beginQR()
+                    for _ in 0..<125 {
+                        if link.invite != nil { break }
+                        try? await Task.sleep(nanoseconds:200_000_000)
+                    }
+                    guard let invite = link.invite, let cg = invite.image(),
+                          let png = NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:]),
+                          let path = ProcessInfo.processInfo.environment["TEST_QR"],
+                          FileManager.default.createFile(atPath:path,contents:png,attributes:[.posixPermissions:0o600])
+                    else { print("FAIL QR rendering"); exit(1) }
+                    print("QR ready")
+                    fflush(stdout)
+                } else { link.begin() }
             }
             var last: AndroidUSB.Phase = .idle
-            for _ in 0..<900 {
-                try? await Task.sleep(nanoseconds: 200_000_000)
+            var transfers = 0
+            let sampleCount = CommandLine.arguments.contains("--repeat") ? 7 : 1
+            let testDeadline = ContinuousClock.now.advanced(by:.seconds(200))
+            while ContinuousClock.now < testDeadline {
+                try? await Task.sleep(nanoseconds:internet && gotShare ? 10_000_000 : 100_000_000)
                 if internet && gotShare {
-                    check("authenticated remote test",link.lastTest == .internet)
                     guard let offer = link.available.first else { continue }
+                    check("authenticated remote test",link.lastTest == .internet)
+                    print("Remote offer observed")
+                    fflush(stdout)
+                    if transfers == 0 && CommandLine.arguments.contains("--cold") {
+                        // Wait well past the Android broadcast lifetime, like a
+                        // person who takes a moment before pressing the shortcut.
+                        try await Task.sleep(nanoseconds:18_000_000_000)
+                    }
+                    let start = Date()
                     guard offer.conn.route == .internet, offer.source == .sms,
-                          await link.take(offer.id) == "074921" else {
+                          await link.take(offer.id) == String(format:"%06d",74921 + transfers) else {
                         print("FAIL authenticated remote request")
                         exit(1)
                     }
+                    print("Remote copy request to digits", Int(-start.timeIntervalSinceNow * 1000), "ms")
                     check("remote offer consumed", link.available.isEmpty)
+                    transfers += 1
+                    fflush(stdout)
+                    if transfers < sampleCount { continue }
                     link.enableInternet(false)
                     check("disable drops endpoint", !link.internetEnabled && link.internet.ticket == nil && link.internetStatus == .off)
                     link.forget()
@@ -458,8 +501,12 @@ if CommandLine.arguments.contains("--share-emulator") {
                 case .success:
                     if internet {
                         link.cancelSetup()
-                        check("internet off by default",!link.internetEnabled && link.internet.ticket == nil)
-                        link.enableInternet(true)
+                        if qr {
+                            check("QR enabled edge sharing",link.internetEnabled && !link.pairedByUSB && !saved.isEmpty)
+                        } else {
+                            check("internet off by default",!link.internetEnabled && link.internet.ticket == nil)
+                            link.enableInternet(true)
+                        }
                         for _ in 0..<120 {
                             if link.internetStatus == .ready { break }
                             try? await Task.sleep(nanoseconds:200_000_000)

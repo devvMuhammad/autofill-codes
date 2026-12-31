@@ -28,7 +28,19 @@ enum ShareWire {
         case pair(Data), test, internet, share(String), offer(Source, String, SMSSite? = nil), digits(String, String)
     }
 
-    static func parse(_ line: Data, challenge: Data, setup: P256.KeyAgreement.PrivateKey?, paired: Data?) -> Request? {
+    // Older phones treat this 32-byte value as an opaque challenge. New
+    // pairings can authenticate a responding route before letting it win.
+    static func challenge(paired key: Data?) -> Data {
+        if let key, key.count == 32,
+           let proof = try? AES.GCM.seal(Data("mac1".utf8), using:SymmetricKey(data:key),
+                                        authenticating:Data("Codes route proof v1".utf8)).combined {
+            return proof
+        }
+        return SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) }
+    }
+
+    static func parse(_ line: Data, challenge: Data, setup: P256.KeyAgreement.PrivateKey?, paired: Data?,
+                      proof: String? = nil) -> Request? {
         guard line.count < 256, challenge.count == 32, let text = String(data: line, encoding: .ascii) else { return nil }
         let fields = text.components(separatedBy: " ")
         guard fields.count == 2, let data = Data(base64Encoded: fields[1]),
@@ -45,7 +57,10 @@ enum ShareWire {
         }
         guard let clear = try? AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: challenge),
               let value = String(data: clear, encoding: .ascii) else { return nil }
-        if fields[0] != "-" { return value == "pair" ? .pair(key) : nil }
+        if fields[0] != "-" {
+            let expected = proof.map { "pair " + $0 } ?? "pair"
+            return value == expected ? .pair(key) : nil
+        }
         if value == "test" { return .test }
         if value == "internet" { return .internet }
         if CodeToken.numeric(value) { return .share(value) }
@@ -96,6 +111,9 @@ enum ShareWire {
     @Published private(set) var internetEnabled = false
     private var internetIdentity: String?
     let internet = InternetReceiver()
+    @Published private(set) var invite: PairInvite?
+    private var setupReceiver: InternetReceiver?
+    private var setupChannels = Set<ObjectIdentifier>()
     private var key: Data?
     private var pairingKey: P256.KeyAgreement.PrivateKey?
     private var pending: (key: Data, conn: ShareChannel, challenge: Data)?
@@ -159,7 +177,7 @@ enum ShareWire {
 
     // Dependency injection keeps integration tests away from the real Keychain and clipboard.
     // Replacing or forgetting the phone revokes its internet endpoint too.
-    var store: (String) -> Bool = { Keychain.set(["codesShare":$0, "codesInternet":""]) }
+    var store: (String,String) -> Bool = { Keychain.set(["codesShare":$0, "codesInternet":$1]) }
     var received: ((String) -> Void)?
     var usb = AndroidUSB()
 
@@ -187,7 +205,7 @@ enum ShareWire {
     private func updateInternet() {
         guard paired, !paused, let internetIdentity else {
             internet.stop()
-            for c in clients.values where c.route == .internet { c.cancel() }
+            for c in clients.values where c.route == .internet && !setupChannels.contains(ObjectIdentifier(c)) { c.cancel() }
             if lastTest == .internet { lastTest = nil; tested = false }
             return
         }
@@ -229,13 +247,13 @@ enum ShareWire {
 
     func pause(_ value: Bool) {
         paused = value
-        UserDefaults.standard.set(value, forKey: "sharePaused")
+        if received == nil { UserDefaults.standard.set(value, forKey: "sharePaused") }
         problem = nil
         if value { stop() } else if paired { start() }
     }
 
     func forget() {
-        guard store("") else { problem = "Can’t update Keychain. Your phone is still paired."; return }
+        guard store("","") else { problem = "Can’t update Keychain. Your phone is still paired."; return }
         paired = false
         internetIdentity = nil
         internetEnabled = false
@@ -264,20 +282,29 @@ enum ShareWire {
         forgetIncoming()
         tested = false
         closeListener()
-    }
-
-    private func closeListener() {
         for offer in offers.values {
             if received == nil { Pill.shared.hide(offerID: offer.id) }
             offer.completion?(nil)
         }
         offers.removeAll()
         changed()
+        for c in clients.values { c.cancel() }
+        clients.removeAll()
+    }
+
+    // Losing the local listener must not interrupt a remote offer or QR setup.
+    private func closeListener() {
         listener?.cancel()
         listener = nil
         listening = false
-        for c in clients.values { c.cancel() }
-        clients.removeAll()
+        for c in clients.values where c.route == .wifi || c.route == .usb { c.cancel() }
+    }
+
+    private func localFailure(_ message: String) {
+        if setupReceiver != nil || bluetoothPairing || (paired && internetEnabled && phase == .idle) {
+            problem = message
+        } else { fail(message) }
+        reconnect()
     }
 
     static func retryDelay(_ attempt: Int) -> UInt64 { min(60, 1 << min(6, max(0, attempt))) }
@@ -321,8 +348,7 @@ enum ShareWire {
                         self.problem = "Waiting for a local network…"
                     case .failed:
                         self.closeListener()
-                        self.fail("Can’t listen for your phone. Check Local Network access.")
-                        self.reconnect()
+                        self.localFailure("Can’t listen for your phone. Check Local Network access.")
                     default: break
                     }
                 }
@@ -335,22 +361,23 @@ enum ShareWire {
             }
             service.start(queue: .main)
         } catch {
-            fail("Can’t open the local connection. Check your Wi-Fi.")
-            reconnect()
+            localFailure("Can’t open the local connection. Check your Wi-Fi.")
         }
     }
 
-    private func accept(_ c: ShareChannel) {
+    private func accept(_ c: ShareChannel, forQR: Bool = false) {
         guard clients.count < 8 else { c.cancel(); return }
         let id = ObjectIdentifier(c)
         clients[id] = c
+        if forQR { setupChannels.insert(id) }
         c.closed = { [weak self] in
             guard let self, let old = self.clients.removeValue(forKey: id) else { return }
+            self.setupChannels.remove(id)
             self.removeOffer(old)
             if self.pending?.conn === old { self.fail("Phone disconnected. Try again.") }
         }
         c.start()
-        let challenge = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let challenge = ShareWire.challenge(paired:forQR || paused ? nil : key)
         c.send(challenge)
         read(c, challenge, Data())
         Task { [weak self, weak c] in
@@ -370,9 +397,15 @@ enum ShareWire {
                 return
             }
             let setupRoute: ShareChannel.Route = self.bluetoothPairing ? .bluetooth : (self.wireless ? .wifi : .usb)
-            let allowSetup = c.route.allowsPairing(over: setupRoute)
-            guard let request = ShareWire.parse(line.dropLast(), challenge: challenge, setup: allowSetup ? self.pairingKey : nil,
-                                               paired: self.paused ? nil : self.key) else { c.cancel(); return }
+            let qr = self.setupChannels.contains(ObjectIdentifier(c))
+            if qr && (self.setupReceiver == nil || self.invite?.valid != true || self.phase != .approval) {
+                c.cancel(); return
+            }
+            let allowSetup = qr || (self.setupReceiver == nil && c.route.allowsPairing(over:setupRoute))
+            guard let request = ShareWire.parse(line.dropLast(), challenge:challenge,
+                                                setup:allowSetup ? self.pairingKey : nil,
+                                                paired:self.paused || qr ? nil : self.key,
+                                                proof:qr ? self.invite?.proof : nil) else { c.cancel(); return }
             if let offer = self.offers.values.first(where: { $0.conn === c }) {
                 guard case .digits(let token, let digits) = request, offer.requested,
                       token == offer.token, offer.site.map({ CodeToken.numeric(digits) && $0.length == digits.utf8.count }) ?? true,
@@ -397,8 +430,8 @@ enum ShareWire {
             switch request {
             case .digits: c.cancel()
             case .internet:
-                // Enrollment requires an authenticated local connection and a
-                // separate opt-in on each device. Never enroll over the relay.
+                // An existing pairing can request enrollment only locally.
+                // New QR pairings receive their ticket with explicit approval.
                 guard c.route != .internet, self.internetEnabled, let ticket = self.internet.ticket,
                       let key = self.key,
                       let reply = InternetReceiver.invitation(ticket, key:key, challenge:challenge)
@@ -415,7 +448,7 @@ enum ShareWire {
                 self.nearby.hideSetup()
                 self.pending = (newKey, c, challenge)
                 self.phase = .confirm(ShareWire.fingerprint(newKey))
-                self.timeout(after: self.wireless ? 55 : 120)
+                if !qr { self.timeout(after: self.wireless ? 55 : 120) }
                 // Closing the phone screen cancels its pending request.
                 c.read { [weak c] _, _ in c?.cancel() }
             case .test, .share:
@@ -538,6 +571,36 @@ enum ShareWire {
                                       "key": Data(AndroidUSB.publicText(publicKey).utf8)])
     }
 
+    func beginQR() {
+        cancelSetup()
+        bluetoothPairing = false
+        wireless = false
+        updating = false
+        reconnectingUSB = false
+        phase = .approval
+        let receiver = InternetReceiver()
+        setupReceiver = receiver
+        let setup = P256.KeyAgreement.PrivateKey()
+        pairingKey = setup
+        receiver.onStatus = { [weak self,weak receiver] status in
+            guard let self, let receiver, self.setupReceiver === receiver else { return }
+            if status == .ready, let ticket = receiver.ticket, self.invite == nil {
+                let name = self.usb.testEmulator == nil ? (AndroidUSB.hostname ?? "Mac") : "Codes-QR-Fixture"
+                self.invite = PairInvite(host:name,publicKey:setup.publicKey.derRepresentation,ticket:ticket)
+                self.timeout(after:90)
+            } else if status == .unavailable || (status == .waiting && self.invite != nil) {
+                self.fail("Internet connection lost. Create a new QR code to try again.")
+            }
+        }
+        receiver.onChannel = { [weak self, weak receiver] channel in
+            guard let self, let receiver, self.setupReceiver === receiver, self.invite?.valid == true,
+                  self.phase == .approval, self.setupChannels.count < 3 else { channel.cancel(); return }
+            self.accept(channel,forQR:true)
+        }
+        timeout(after:25)
+        receiver.start(identity:InternetReceiver.newIdentity())
+    }
+
     func beginBluetooth() {
         cancelSetup()
         bluetoothPairing = true
@@ -636,7 +699,21 @@ enum ShareWire {
     func acceptMatch() {
         guard let pending, case .confirm = phase else { return }
         guard pending.conn.ready else { fail("Your phone disconnected. Try again."); return }
-        guard store(pending.key.base64EncodedString()) else { fail("Can’t save to Keychain. Try unlocking your Mac."); return }
+        var newIdentity: String?
+        var enrollment: Data?
+        if setupReceiver != nil {
+            let identity = InternetReceiver.newIdentity()
+            guard invite?.valid == true, setupChannels.contains(ObjectIdentifier(pending.conn)),
+                  let ticket = EdgeRelay.ticket(identity),
+                  let frame = InternetReceiver.invitation(ticket,key:pending.key,challenge:pending.challenge) else {
+                fail("This QR code has expired. Create a new one."); return
+            }
+            newIdentity = identity
+            enrollment = frame
+        }
+        guard store(pending.key.base64EncodedString(),newIdentity ?? "") else {
+            fail("Can’t save to Keychain. Try unlocking your Mac."); return
+        }
         forgetIncoming()
         self.pending = nil
         for offer in offers.values { offer.completion?(nil) }
@@ -644,19 +721,32 @@ enum ShareWire {
         changed()
         for c in clients.values where c !== pending.conn { c.cancel() }
         lastTest = nil
-        internetIdentity = nil
-        internetEnabled = false
+        internetIdentity = newIdentity
+        internetEnabled = newIdentity != nil
         key = pending.key
         paired = true
         setCable(setupCable)
         setupCable = nil
         tested = false
-        if bluetoothPairing {
-            nearbyEnabled = true
-            if received == nil { UserDefaults.standard.set(true,forKey:"shareNearby") }
+        if bluetoothPairing || newIdentity != nil {
+            // A QR replacement starts with the same routes as the new phone.
+            // Keep the previous preference until the user actually approves.
+            nearbyEnabled = bluetoothPairing
+            if received == nil { UserDefaults.standard.set(nearbyEnabled,forKey:"shareNearby") }
         }
         pause(false)
-        ack(pending.conn, pending.challenge, pending.key)
+        if let enrollment, let receiver = setupReceiver {
+            // Retire the public setup room as soon as its final frame drains.
+            setupReceiver = nil
+            setupChannels.remove(ObjectIdentifier(pending.conn))
+            let closed = pending.conn.closed
+            pending.conn.closed = { closed?(); receiver.stop() }
+            pending.conn.send(enrollment,final:true)
+            Task { [weak receiver] in
+                try? await Task.sleep(nanoseconds:4_000_000_000)
+                receiver?.stop()
+            }
+        } else { ack(pending.conn, pending.challenge, pending.key) }
         cancelSetup()
         phase = .success
     }
@@ -689,6 +779,12 @@ enum ShareWire {
         let abandoned = pending?.conn
         pending = nil
         abandoned?.cancel()
+        let receiver = setupReceiver
+        setupReceiver = nil
+        invite = nil
+        receiver?.stop()
+        for id in setupChannels { clients[id]?.cancel() }
+        setupChannels.removeAll()
         phase = .idle
         if !paired || paused { closeListener() }
     }

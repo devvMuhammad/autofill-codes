@@ -8,11 +8,13 @@
 | --- | --- |
 | Mac | macOS 13 or later, Swift 5.9 or later and a code signing identity with a team identifier |
 | Java | A JDK with `javac` and `keytool` on your path |
-| Android SDK | Platform 35, Build Tools 35.0.1 and Platform Tools with `adb` |
+| Android SDK | Platform 35, Build Tools 37.0.0 and Platform Tools with `adb` |
 
 The default Android SDK directory is `~/Library/Android/sdk`. Set `ANDROID_HOME` to change it, `BUILD_TOOLS` to select another installed Build Tools version or `ADB_PATH` to choose an `adb` binary.
 
-Both builds bundle [dumbpipe 0.40.3](https://github.com/n0-computer/dumbpipe/releases/tag/v0.40.3) for optional internet connections. [transport.sh](../share/transport.sh) downloads and verifies SHA-256 pinned archives at build time, then caches them in `share/.build/transport`. The app needs no downloads to start sharing. The APK includes arm64-v8a and x86_64 helpers. See [LICENSE.dumbpipe](../LICENSE.dumbpipe).
+Both builds bundle [dumbpipe 0.40.3](https://github.com/n0-computer/dumbpipe/releases/tag/v0.40.3) for legacy internet pairings. [transport.sh](../share/transport.sh) downloads and verifies SHA-256 pinned archives at build time, then caches them in `share/.build/transport`. The app needs no downloads to start sharing. The APK includes arm64-v8a and x86_64 helpers. See [LICENSE.dumbpipe](../LICENSE.dumbpipe).
+
+New enrollments use the built-in Mac WebSocket client and OkHttp on Android. [libraries.sh](../share/libraries.sh) verifies SHA-256 pins for ZXing, OkHttp, Okio and Kotlin before compilation. The Android build includes their licenses and runs parser, encryption and input validation tests. See [the edge service](../relay/README.md) for deployment, the wire format and relay checks.
 
 ## Beta packages
 
@@ -22,9 +24,18 @@ Run `./mac/make-app.sh --beta` from the repository root with the signing identit
 - **Android** — `CodesShare-<version>.apk` is the optional signed companion. Its version comes from the Android manifest.
 - **Both together** — `Codes-<version>-Beta.zip` also includes the APK in the Android folder.
 
-The beta supports Bluetooth and Wi-Fi pairing and optional internet fallback. USB tooling stays on the build Mac. The script extracts both ZIPs, verifies the Mac signatures, compares the bundled APK with the signed original and writes a SHA-256 checksum for the combined archive. No account data, app preferences or private keys are packaged.
+The beta supports QR pairing over the internet and local pairing over Bluetooth or Wi-Fi. USB tooling stays on the build Mac. The script extracts both ZIPs, verifies the Mac signatures, compares the bundled APK with the signed original and writes a SHA-256 checksum for the combined archive. No account data, app preferences or private keys are packaged.
 
 This script does not notarize or publish the app. A development signature may cause a warning or block on other Macs. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+### Signing the public beta
+
+The [0.9.0 beta 1 release](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.9.0-beta.1) follows the Developer ID distribution process used by [0.8.3 beta 2](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.2). Keep the personal installation separate.
+
+1. Use the universal Mac build. Enable the hardened runtime on both `CodesTransport` and `Codes`. Sign the helper first. The app needs the Apple Events entitlement for browser matching and Mail, and the camera entitlement for QR scanning.
+2. Use Xcode’s **Developer ID** distribution method to sign with secure timestamps and submit the Mac app to [Apple’s notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). With a signed-in developer account, Xcode can use [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
+3. After acceptance, export the app with its ticket attached. Include that same app in both ZIP files. Keep the optional APK outside the app bundle.
+4. Extract each ZIP on a Mac. Run `codesign --verify --deep --strict --all-architectures Codes.app`, `xcrun stapler validate Codes.app` and `spctl --assess --type execute --verbose=2 Codes.app`. Confirm that Gatekeeper reports **Notarized Developer ID**. Compare the standalone APK to the copy in the combined ZIP, then generate `SHA256SUMS.txt` from all three final downloads.
 
 ## Install and update
 
@@ -73,6 +84,8 @@ python3 share/test-emulator.py
 python3 share/test-emulator.py --screens
 python3 share/test-emulator.py --wireless
 python3 share/test-emulator.py --internet
+# Also run the QR test on a dedicated AVD named CodesEdge.
+python3 share/test-emulator.py --qr
 python3 share/test-emulator.py --welcome
 ```
 
@@ -80,9 +93,20 @@ The integration test pairs only `emulator-5572`, checks that USB works, removes 
 
 The screens check opens the WhatsApp and Telegram permission screens on a freshly paired emulator, backs out and cancels Wi-Fi discovery. The wireless check requires local Bonjour support in the emulator network. It compares both pairing codes before saving a temporary pairing. Neither check requires a live messaging account.
 
-Run the welcome check last. It forgets the test pairing on the disposable emulator and verifies both pairing buttons immediately, after relaunch and after cancelling Wi-Fi discovery.
+Run the welcome check last. It forgets the test pairing on the disposable emulator and verifies all three pairing buttons immediately, after relaunch and after cancelling Wi-Fi discovery.
 
-The internet check uses disposable credentials, enables the transport on the test pair, removes the USB route and verifies a manual share and a synthetic SMS request over iroh. It requires internet access. This check does not force relay use. For a hardware check, use two devices with Bluetooth and choose **Connections → Test Bluetooth** on Android with the USB cable disconnected. A normal **Test connection** may succeed over another route.
+The internet check uses disposable credentials and adds internet access to a local test pairing. The working local connection should win first. A loopback fixture then gives a fast but invalid challenge. It must receive no request and the relay must win. Finally the check removes the local route and verifies a manual share and a synthetic SMS request over the relay.
+
+For the QR check, use a clean AVD named `CodesEdge` on port 5572 with the signed APK installed. The check clears only Codes Share data on this AVD, turns Bluetooth off and requires the USB route to be absent. It renders a temporary Mac QR, selects it through DocumentsUI, compares both fingerprints and exercises a manual share and an SMS offer through the public relay. The Mac fixture uses a dummy local hostname and a different, loopback-only listener.
+
+- Add `--repeat` for seven synthetic SMS exchanges with median delivery and retrieval times.
+- Add `--cold` to verify the saved pairing after relaunch. The test puts the emulator screen to sleep, releases the cached process, injects a text and waits 18 seconds after the first offer to request the code.
+- Add `--camera` to open the viewfinder before image import. This checks camera startup and image decoding separately.
+- For the Camera2 scan path use `--virtual-scene` with `-camera-back virtualscene`. Aim the virtual camera at the wall poster first. With the Toren1BD scene, a working physical model position in meters is `(-2.18, 0.9, 2.92)` and rotation in degrees is `(13, -150, 0)`. The test replaces the poster with the temporary QR and resets it afterward. A real device check is still useful for autofocus, display glare and manufacturer power policies.
+
+Run `./mac/test.sh --edge` for the live Mac-only integration check. It uses synthetic credentials and tests the five pairing sheet layouts, setup proof rejection, approval, retiring the QR room, cancellation, failure to save a replacement, automatic recovery from socket loss, pause, resume and forget. These network checks need internet access.
+
+For a hardware check, use two devices with Bluetooth and choose **Connections → Test Bluetooth** on Android with the USB cable disconnected. A normal **Test connection** may succeed over another route.
 
 ## Diagnostics
 

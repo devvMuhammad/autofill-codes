@@ -4,17 +4,18 @@
 </picture>
 
 <p align="center">
-  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/Codes-0.8.3-macOS.zip">Download for Mac</a></strong>
+  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/Codes-0.9.0-macOS.zip">Download for Mac</a></strong>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/CodesShare-1.8.1.apk">Android companion</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/CodesShare-1.9.0.apk">Android companion</a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.1">Beta notes &amp; checksums</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.9.0-beta.1">Beta notes &amp; checksums</a>
 </p>
 
 **Stay on the sign-in page.** Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd> in a verification field. Codes finds a matching code from your inbox, authenticator or paired Android phone. One verified match fills directly. If you have two accounts on the same site, you get a choice right beside the field.
 
-> [!IMPORTANT]
-> **Mac beta 0.8.3** runs on Apple silicon and Intel Macs with macOS 13 or later. This build is signed with Apple Development and hasn’t been notarized. Gatekeeper can block it on first launch. Read [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it, or [build from source](docs/build.md).
+**Codes 0.9.0 beta 1** runs on Apple silicon and Intel Macs with macOS 13 or later. The public Mac app is signed with Developer ID and notarized by Apple.
+
+**Using Android 12 or later?** [Pair once by QR code](docs/android.md#pair-with-a-qr-code) with Codes Share 1.9.0. Your phone can use mobile data while your Mac uses campus Wi-Fi. Both devices need internet access for this route, and Bluetooth can stay off. [Download both apps together](https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/Codes-0.9.0-Beta.zip).
 
 ## Try it without an account
 
@@ -40,7 +41,7 @@ Start with one source in **Settings**. For real fills, enable **Automatic paste*
 | **Authenticator** | [Scan a setup QR on your Mac](docs/guide.md#add-an-authenticator) or [import from Google Authenticator](docs/guide.md#import-from-google-authenticator). Codes generates these codes offline. |
 | **Apple Mail** | Enable **On this Mac → Apple Mail**, keep Mail open and allow Automation when prompted. |
 | **iMessage and forwarded texts** | Enable **On this Mac → Messages**. Reading recent incoming texts requires Full Disk Access. |
-| **Android 12+** | Install **Codes Share** and [pair over Bluetooth or Wi-Fi](docs/android.md). Choose SMS, WhatsApp or Telegram. Hidden notification previews can limit what reaches the Mac. |
+| **Android 12+** | Install **Codes Share** and [pair with a QR code, Bluetooth or Wi-Fi](docs/android.md). Choose SMS, WhatsApp or Telegram. Hidden notification previews can limit what reaches the Mac. |
 
 ## Press once
 
@@ -66,7 +67,7 @@ If the code arrives while **Try again** is visible, a suggestion can appear besi
 - App passwords, authenticator keys and the Android pairing key live in your Mac’s login Keychain. Anyone using your unlocked Mac can request or generate codes.
 - Codes watches connected IMAP inboxes over TLS with read-only access. It checks Apple Mail and Messages on demand. Recent codes stay in memory for up to ten minutes.
 - Single-field fills can put a code on the local clipboard for up to a minute. Codes leaves anything you copy afterward alone.
-- Android sends a short-lived offer first. The Mac requests the code when you choose it or use the shortcut for a [matching SMS](docs/android.md#match-sms-websites). [Internet fallback](docs/android.md#use-internet-fallback) is optional. A relay can see IP addresses and connection activity.
+- Android sends a short-lived offer first. The Mac requests the code when you choose it or use the shortcut for a [matching SMS](docs/android.md#match-sms-websites). [QR pairing](docs/android.md#pair-with-a-qr-code) enables internet sharing. Local pairings can [opt in separately](docs/android.md#use-internet-fallback). A relay can see IP addresses and connection activity.
 
 [More about permissions and retention](docs/guide.md#permissions-and-retention)
 

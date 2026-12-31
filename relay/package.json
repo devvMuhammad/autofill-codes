@@ -1,0 +1,13 @@
+{
+  "name": "codes-share-edge",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --local --local-protocol https --ip 127.0.0.1 --port 47921",
+    "test": "node test.cjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0",
+    "ws": "8.23.1"
+  }
+}

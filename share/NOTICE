@@ -1,0 +1,14 @@
+Codes Share uses the following libraries under the Apache License, Version 2.0
+(see LICENSE.apache).
+
+ZXing Core 3.6.0, Copyright ZXing authors, https://github.com/zxing/zxing
+OkHttp 5.5.1, Copyright Square, Inc., https://github.com/square/okhttp
+Okio 3.18.1, Copyright Square, Inc., https://github.com/square/okio
+Kotlin standard library 2.1.21, Copyright JetBrains s.r.o. and Kotlin Programming Language contributors, https://github.com/JetBrains/kotlin
+
+OkHttp includes the Public Suffix List, distributed under the Mozilla Public
+License 2.0. Source and terms are at https://publicsuffix.org/list/ and
+https://mozilla.org/MPL/2.0/.
+
+The legacy internet helper is dumbpipe v0.40.3 from n0,
+https://github.com/n0-computer/dumbpipe (see LICENSE.dumbpipe).
