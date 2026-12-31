@@ -6,6 +6,8 @@ enum Log {
     private static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/Codes-status.log")
     static func write(_ event: String) {
+        // Only the app keeps a log. A test run must not add lines that look like real use.
+        guard Bundle.main.bundleIdentifier != nil else { return }
         queue.async {
             let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(event)\n".utf8)
             let fm = FileManager.default

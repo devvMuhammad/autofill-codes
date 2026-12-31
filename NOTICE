@@ -10,3 +10,7 @@ shown in docs/images/thanks.webp is from the upstream project's assets.
 
 Codes Share is a separate Android app. It contains no Bridge code.
 See mac/Resources/Brands/SOURCES.txt for service image credits.
+
+The optional Internet connection bundles dumbpipe 0.40.3 by n0, inc.
+(https://github.com/n0-computer/dumbpipe), under the MIT license. See
+LICENSE.dumbpipe. Bridge inspired the nearby and internet connection options.

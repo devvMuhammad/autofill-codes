@@ -1,65 +1,81 @@
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/codes.png">
+  <img src="docs/images/codes.gif" width="100%" alt="Codes for Mac. The Option, Command and C keys light up, then a six-digit verification code fills in.">
+</picture>
+
 <p align="center">
-  <img src="docs/images/cover.webp" width="100%" alt="Codes for Mac. Press Option Command C to fill a verification code. The account picker shows two matching GitHub accounts with countdowns.">
+  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/Codes-0.8.3-macOS.zip">Download for Mac</a></strong>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/CodesShare-1.8.1.apk">Android companion</a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.1">Beta notes &amp; checksums</a>
 </p>
 
+**Stay on the sign-in page.** Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd> in a verification field. Codes finds a matching code from your inbox, authenticator or paired Android phone. One verified match fills directly. If you have two accounts on the same site, you get a choice right beside the field.
+
+> [!IMPORTANT]
+> **Mac beta 0.8.3** runs on Apple silicon and Intel Macs with macOS 13 or later. This build is signed with Apple Development and hasn’t been notarized. Gatekeeper can block it on first launch. Read [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it, or [build from source](docs/build.md).
+
+## Try it without an account
+
+1. Unzip the Mac download, move **Codes.app** to **Applications** and open it.
+2. Click the **key** in the menu bar and choose **Settings → Try picker**.
+3. Type `vpn` and press <kbd>Return</kbd>. A sample code appears in Settings. The demo leaves your clipboard and accounts alone.
+
 <p align="center">
-  <a href="#get-started"><b>Get started</b></a> &nbsp; · &nbsp;
-  <a href="#choose-your-source">Code sources</a> &nbsp; · &nbsp;
-  <a href="docs/android.md">Android setup</a> &nbsp; · &nbsp;
-  <a href="#privacy">Privacy</a> &nbsp; · &nbsp;
-  <a href="https://github.com/Bonevane/Bridge">Made possible by Bridge ↗</a>
-</p>
-
-**Codes** is a menu bar app for macOS. Click the verification field and press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd>. Codes looks for a recent email or generates a code from an authenticator account on your Mac.
-
-Signed in to GitHub for both work and home? The picker puts both accounts first. Type `work` and press <kbd>Return</kbd>. If the code has less than five seconds left, Codes waits for the next one.
-
-<p align="center">
-  <img src="docs/images/settings.webp" width="49%" alt="Mac settings with a shortcut selector, email, optional Android sharing and automatic paste.">
-  <img src="docs/images/search.webp" width="49%" alt="In dark mode, searching for work puts the GitHub account first. A Figma code with four seconds left shows Refresh.">
+  <img src="docs/images/inline.png" width="332" alt="The Codes picker with sample email, text and authenticator codes.">
+  &nbsp;
+  <img src="docs/images/filtered.png" width="332" alt="Typing vpn filters the list to Office VPN.">
   <br>
-  <sub>Settings in light mode &nbsp;·&nbsp; Account search in dark mode &nbsp;·&nbsp; All accounts and codes shown are fictional.</sub>
+  <sub>Type to filter &nbsp; · &nbsp; ↑ ↓ to move &nbsp; · &nbsp; Return to choose &nbsp; · &nbsp; Esc to dismiss</sub>
 </p>
 
-## Get started
+## Connect a source
 
-This is a **source build** for macOS 13 or later. You’ll need Swift 5.9+, a Mac signing identity and the [build tools](docs/build.md). The full app bundles the Android companion, even if you only use email.
+Start with one source in **Settings**. For real fills, enable **Automatic paste** and grant Accessibility access. Your browser may also ask for permission to check the active tab.
 
-```sh
-git clone https://github.com/devvMuhammad/autofill-codes.git
-cd autofill-codes/mac
-./test.sh
-./make-app.sh
-open build/Codes.app
-```
-
-Open the **key** in the menu bar and choose **Settings**. Press the shortcut there to test it without using a real code. Prefer two keys? Choose <kbd>⌥</kbd> <kbd>V</kbd> or <kbd>⌥</kbd> <kbd>Space</kbd>.
-
-## Choose your source
-
-| Where the code lives | How to use it |
+| Source | Setup |
 | --- | --- |
-| **Email** | Choose **Email → Add**. Connect an IMAP inbox with an app password. For Gmail, use the [app password page](https://myaccount.google.com/apppasswords). |
-| **Authenticator on this Mac** | Open **Advanced → Authenticator on this Mac → Add**. Paste a setup key or import a single TOTP enrollment QR image. Codes generates these codes offline. |
-| **Android 12+** | [Pair once over USB](docs/android.md). Select the digits on your phone, share them to **Codes Share**, then confirm the destination. On your Mac, press the shortcut to copy and <kbd>⌘</kbd> <kbd>V</kbd> to paste. |
+| **Gmail or another IMAP inbox** | **Email → Add**. Enter your address and an app password. [Create a Gmail app password](https://myaccount.google.com/apppasswords) if your account supports it. |
+| **Authenticator** | [Scan a setup QR on your Mac](docs/guide.md#add-an-authenticator) or [import from Google Authenticator](docs/guide.md#import-from-google-authenticator). Codes generates these codes offline. |
+| **Apple Mail** | Enable **On this Mac → Apple Mail**, keep Mail open and allow Automation when prompted. |
+| **iMessage and forwarded texts** | Enable **On this Mac → Messages**. Reading recent incoming texts requires Full Disk Access. |
+| **Android 12+** | Install **Codes Share** and [pair over Bluetooth or Wi-Fi](docs/android.md). Choose SMS, WhatsApp or Telegram. Hidden notification previews can limit what reaches the Mac. |
 
-### While signing in
+## Press once
 
-- **One match** · Codes checks the destination again before pasting. Without Accessibility access, use <kbd>⌘</kbd> <kbd>V</kbd> to paste.
-- **Several accounts** · Use <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Return</kbd>, or click an account. Open **Choose an authenticator code…** from the menu bar anytime.
-- **Waiting for email** · Press the shortcut again to cancel. Codes skips used messages. Only matching emails from the last three minutes qualify for automatic fill.
-- **Email followed by an authenticator prompt** · Press the same shortcut at each step. When Codes recognizes the authenticator prompt, it skips the email.
+Click the code field and use <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd>. You can change the shortcut in Settings. Existing installs keep their shortcut.
 
-## Privacy
+**Still waiting for the email?** You can press the shortcut before it arrives. When Gmail is a possible source, Codes checks the inbox for up to eight seconds and fills as soon as it finds a verified match. Pressing the shortcut again while **Fetching** cancels the lookup.
 
-The Mac stores app passwords, authenticator keys and the Android pairing key in your login Keychain. Codes connects directly to your email provider over IMAP with TLS and checks incoming messages on your Mac. Browser matching can request the active URL. Accessibility lets Codes inspect the focused field and nearby text.
+<p align="center">
+  <img src="docs/images/fetching.png" width="208" alt="Fetching. Press Escape to cancel.">
+  <img src="docs/images/not-found.png" width="348" alt="Not found. Choose Try again or open search.">
+</p>
 
-Codes uses the clipboard to paste. It clears its own entry after one minute, on sleep or on normal quit if you haven’t copied something else. Android sharing sends only the digits you select and approve over your local network.
+If the code arrives while **Try again** is visible, a suggestion can appear beside the empty field. Press <kbd>Tab</kbd> to fill or choose. You can also [turn on suggestions before the first shortcut](docs/guide.md#suggest-new-codes-with-tab).
 
-[![Thank you, Bridge. Visit Bonevane’s Bridge project on GitHub.](docs/images/thanks.webp)](https://github.com/Bonevane/Bridge)
+<p align="center">
+  <img src="docs/images/tab.png" width="364" alt="A sample Northwind Bank text code with a Tab to fill hint.">
+</p>
 
-**A huge thank-you to [Bonevane](https://github.com/Bonevane) and the [Bridge](https://github.com/Bonevane/Bridge) contributors.** The part of Codes that tells a sign-in code from a date, an amount or a phone number started with Bridge’s Kotlin parser. We ported it to Swift, brought over its test cases and adapted parts of the Mac Keychain and packaging code. That work gave Codes its start.
+[Field troubleshooting](docs/guide.md#when-a-field-wont-fill) · [Sign-in links](docs/guide.md#sign-in-links) · [Android setup](docs/android.md) · [Build and test](docs/build.md)
 
-**[Give Bridge a star ↗](https://github.com/Bonevane/Bridge)**
+## What stays on your devices
 
-<sub><a href="NOTICE">Attribution</a> · <a href="LICENSE.bridge">Bridge license</a> · <a href="mac/Resources/Brands/SOURCES.txt">Service artwork</a> · <a href="docs/build.md">Build and test</a></sub>
+- App passwords, authenticator keys and the Android pairing key live in your Mac’s login Keychain. Anyone using your unlocked Mac can request or generate codes.
+- Codes watches connected IMAP inboxes over TLS with read-only access. It checks Apple Mail and Messages on demand. Recent codes stay in memory for up to ten minutes.
+- Single-field fills can put a code on the local clipboard for up to a minute. Codes leaves anything you copy afterward alone.
+- Android sends a short-lived offer first. The Mac requests the code when you choose it or use the shortcut for a [matching SMS](docs/android.md#match-sms-websites). [Internet fallback](docs/android.md#use-internet-fallback) is optional. A relay can see IP addresses and connection activity.
+
+[More about permissions and retention](docs/guide.md#permissions-and-retention)
+
+## Testing the beta
+
+[Report a problem](https://github.com/devvMuhammad/autofill-codes/issues) with your macOS version, browser or app, code source and the status you saw. For a delay, mention whether you pressed the shortcut before or after the message arrived. **Keep codes, account names, QR images, message contents and sign-in links out of public reports.**
+
+## Credits
+
+Thank you to [Bonevane and the Bridge contributors](https://github.com/Bonevane/Bridge). Codes started with a Swift port of Bridge’s parser for telling verification codes apart from dates, amounts and phone numbers. We also adapted its tests, Keychain integration and packaging code.
+
+[Attribution](NOTICE) · [Bridge license](LICENSE.bridge) · [dumbpipe license](LICENSE.dumbpipe) · [Service artwork](mac/Resources/Brands/SOURCES.txt)

@@ -1,0 +1,26 @@
+<resources>
+    <style name="CodesTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:windowSplashScreenBackground">@color/page</item>
+        <item name="android:colorAccent">@color/active</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <color name="brand">#0C1C1B</color>
+    <color name="mint">#80F6C6</color>
+    <bool name="light">true</bool>
+    <color name="page">#F5F7F7</color>
+    <color name="ink">#121918</color>
+    <color name="body">#586461</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="line">#E2E9E7</color>
+    <color name="active">#077657</color>
+    <color name="tint">#D7F8EB</color>
+    <color name="track">#CAD2D0</color>
+    <color name="danger">#AE302B</color>
+    <color name="dangerSurface">#FFEBE8</color>
+</resources>

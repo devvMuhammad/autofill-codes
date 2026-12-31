@@ -3,6 +3,8 @@ var failures = 0
 func expect(_ label: String, _ got: String?, _ want: String?) {
     if got != want { failures += 1; print("FAIL \(label): got \(got ?? "nil"), want \(want ?? "nil")") }
 }
+testVerification()
+testSuggestions()
 // Bridge's own cases.
 let cases: [(String, String, String)] = [
     ("22000", "G-482913 is your Google verification code.", "482913"),
@@ -57,6 +59,18 @@ import AppKit
 import SwiftUI
 
 func check(_ name: String, _ result: Bool) { expect(name, String(result), "true") }
+testInbox()
+testLocalInboxes()
+testVersions()
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--install-check" {
+    do { try testInstaller(previous:URL(fileURLWithPath:CommandLine.arguments[2]), candidate:URL(fileURLWithPath:CommandLine.arguments[3])) }
+    catch { print("FAIL installer",error); exit(1) }
+}
+MainActor.assumeIsolated {
+    testRouting()
+    testExpiredSelection()
+}
+if CommandLine.arguments.contains("--benchmark") { MainActor.assumeIsolated { benchmark() } }
 let vector = "otpauth://totp/Example%3Ame?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8"
 let account = LocalAccount(label: "", input: vector)!
 expect("RFC 6238 59", account.code(at: Date(timeIntervalSince1970: 59)), "94287082")
@@ -68,6 +82,80 @@ check("reject unsupported", LocalAccount(label: "", input: vector + "&algorithm=
 check("reject zero period", LocalAccount(label: "", input: vector + "&period=0") == nil)
 let qr = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(vector.utf8)])!.outputImage!.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
 expect("QR import", LocalAccount.qr(in: qr), vector)
+
+var cadence = FrameCadence()
+let sampled = (0..<300).compactMap { cadence.sample(at: Double($0) / 30.0) }
+check("preview decoupled from analysis", sampled.first == true && (70...84).contains(sampled.count))
+check("sharpening is bounded", sampled.filter { $0 }.count <= 28)
+let canvas = CIImage(color: CIColor(red: 0.9, green: 0.9, blue: 0.9)).cropped(to:CGRect(x:0,y:0,width:1680,height:1000))
+let setupQR = qr.transformed(by: CGAffineTransform(translationX:810, y:295)).composited(over:canvas)
+let windowQR = WindowQR.accounts(QRReader.payloads(in: setupQR))
+check("setup QR in window-sized fixture",windowQR.count == 1 && windowQR.first?.name == account.name && windowQR.first?.secret == account.secret)
+check("setup QR deduplication",WindowQR.accounts([vector,vector,"https://example.org"]).count == 1)
+check("refuse unrelated QR",WindowQR.accounts(["https://example.org","otpauth://hotp/account?counter=1"]).isEmpty)
+
+// Google Authenticator's export: several accounts in one protobuf-carrying QR code.
+func varint(_ value: Int) -> [UInt8] {
+    var rest = UInt64(value), out = [UInt8]()
+    repeat { out.append(UInt8(rest & 0x7f) | (rest > 0x7f ? 0x80 : 0)); rest >>= 7 } while rest > 0
+    return out
+}
+func field(_ number: Int, _ bytes: [UInt8]) -> [UInt8] { varint(number << 3 | 2) + varint(bytes.count) + bytes }
+func field(_ number: Int, _ value: Int) -> [UInt8] { varint(number << 3) + varint(value) }
+func exportEntry(_ secret: String, _ name: String, _ issuer: String, algorithm: Int = 1, digits: Int = 1, type: Int = 2) -> [UInt8] {
+    field(1, field(1, Array(secret.utf8)) + field(2, Array(name.utf8)) + field(3, Array(issuer.utf8))
+        + field(4, algorithm) + field(5, digits) + field(6, type))
+}
+func exportLink(_ entries: [[UInt8]], size: Int = 1, index: Int = 0, id: Int = 77) -> String {
+    let payload = entries.flatMap { $0 } + field(2, 1) + field(3, size) + field(4, index) + field(5, id)
+    let encoded = Data(payload).base64EncodedString().addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+    return "otpauth-migration://offline?data=" + encoded
+}
+let rfcSecret = "12345678901234567890"
+let exported = GoogleExport.parse(exportLink([
+    exportEntry(rfcSecret, "Example:me", "Example", digits: 2),
+    exportEntry("abcdefghijklmnopqrst", "me@example.com", "Vercel", algorithm: 2),
+    exportEntry("ABCDEFGHIJKLMNOPQRST", "Solo", ""),
+    exportEntry("counter-based-key-00", "Old", "Bank", type: 1),
+    exportEntry("md5-is-unsupported-0", "Legacy", "Site", algorithm: 4),
+    exportEntry("short", "Tiny", "Site"),
+], size: 2, index: 1))
+check("export parses", exported != nil)
+expect("export names", exported?.accounts.map(\.name).joined(separator: "|"), "Example: me|Vercel: me@example.com|Solo")
+expect("export RFC 6238 code", exported?.accounts.first?.code(at: Date(timeIntervalSince1970: 59)), "94287082")
+check("export algorithm", exported?.accounts[1].algorithm == .SHA256 && exported?.accounts[1].digits == 6)
+check("export skips what Codes can't generate", exported?.unsupported == 3)
+check("export batch position", exported?.index == 1 && exported?.size == 2 && exported?.id == 77)
+// The example in Google's own documentation: key JBSWY3DPEHPK3PXP for Example:alice@google.com.
+let documented = GoogleExport.parse("otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGEV4YW1wbGU6YWxpY2VAZ29vZ2xlLmNvbRoHRXhhbXBsZTAC")
+expect("documented export name", documented?.accounts.first?.name, "Example: alice@google.com")
+check("documented export key", documented?.accounts.first?.secret == LocalAccount(label: "x", input: "JBSWY3DPEHPK3PXP")?.secret)
+check("documented export is one code", documented?.size == 1 && documented?.index == 0 && documented?.unsupported == 0)
+for bad in ["otpauth-migration://offline?data=", "otpauth-migration://offline?data=AAAA", "otpauth-migration://offline?data=CjEKCkhlbGxv",
+            "otpauth-migration://offline?data=!!!!", "otpauth-migration://offline", vector, "https://example.com/?data=CjEK"] {
+    check("reject bad export", GoogleExport.parse(bad) == nil)
+}
+check("reject impossible batch", GoogleExport.parse(exportLink([exportEntry(rfcSecret, "a", "b")], size: 1, index: 4)) == nil)
+expect("export label repeats issuer once", GoogleExport.label(name: "GitHub: octo", issuer: "github"), "github: octo")
+expect("export label without name", GoogleExport.label(name: "", issuer: "Stripe"), "Stripe")
+expect("export label without anything", GoogleExport.label(name: " ", issuer: ""), "Account")
+// A dense export still reads back from a QR image.
+let dense = exportLink((0..<10).map { exportEntry("secret-key-number-\($0)-x", "person\($0)@example.com", "Service \($0)") })
+let denseQR = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(dense.utf8)])!.outputImage!
+    .transformed(by: CGAffineTransform(scaleX: 4, y: 4))
+expect("export QR round trip", QRReader.payloads(in: denseQR).first, dense)
+check("export QR holds ten accounts", GoogleExport.parse(QRReader.payloads(in: denseQR).first ?? "")?.accounts.count == 10)
+// Importing twice must not duplicate, and a taken name must not hide an account.
+let saved = [LocalAccount(label: "OpenAI", input: "JBSWY3DPEHPK3PXP")!]
+let incoming = [LocalAccount(name: "OpenAI", secret: saved[0].secret, algorithm: .SHA1, digits: 6, period: 30),
+                LocalAccount(name: "openai", secret: Data("another-setup-key-00".utf8), algorithm: .SHA1, digits: 6, period: 30),
+                LocalAccount(name: "GitHub: work", secret: Data("github-work-key-0000".utf8), algorithm: .SHA1, digits: 6, period: 30),
+                LocalAccount(name: "GitHub: work", secret: Data("github-work-key-1111".utf8), algorithm: .SHA1, digits: 6, period: 30)]
+let merged = LocalAccounts.merge(incoming, into: saved)
+expect("import merge", merged.map(\.name).joined(separator: "|"), "openai: 2|GitHub: work|GitHub: work (2)")
+check("import twice adds nothing", LocalAccounts.merge(incoming, into: saved + merged).isEmpty)
+ctx.host = "github.com"
+check("numbered copy still matches its site", merged.allSatisfy { !$0.name.hasPrefix("GitHub") || ctx.score($0.name) == 3 })
 var cache = CredentialCache()
 cache.load(errSecInteractionNotAllowed, nil)
 check("lock fails closed", !cache.save(["ticket":"example"]) { _,_ in fatalError() })
@@ -120,6 +208,15 @@ check("USB offline", AndroidUSB.parse("ABC offline transport_id:17") == .offline
 check("USB missing transport", AndroidUSB.parse("ABC device") == .offline)
 check("USB ignores wireless and emulator", AndroidUSB.parse("example._adb-tls-connect._tcp device\nemulator-5544 device\n192.168.0.5:5555 device") == .missing)
 check("USB ignores headers", AndroidUSB.parse("List of devices attached\n\n") == .missing)
+check("Codes USB route", AndroidUSB.hasRoute("UsbFfs tcp:47853 tcp:47853\n"))
+check("USB ignores other routes", !AndroidUSB.hasRoute("UsbFfs tcp:47853 tcp:8787\nUsbFfs tcp:8787 tcp:47853\n"))
+check("emulator route isolation", AndroidUSB.hasRoute("host-16 tcp:47853 tcp:47854", macPort: 47854)
+    && !AndroidUSB.hasRoute("host-16 tcp:47853 tcp:47854"))
+let sampleAPK = Data("sample package".utf8)
+let sampleDigest = SHA256.hash(data: sampleAPK).map { String(format: "%02x", $0) }.joined()
+check("USB skips identical APK", AndroidUSB.matchesAPK(sampleAPK, digest: sampleDigest + "\r\n"))
+check("USB updates changed APK", !AndroidUSB.matchesAPK(Data("new package".utf8), digest: sampleDigest)
+    && !AndroidUSB.matchesAPK(sampleAPK, digest: ""))
 let macSetup = P256.KeyAgreement.PrivateKey()
 let peerSetup = P256.KeyAgreement.PrivateKey()
 let challenge = Data(repeating: 22, count: 32)
@@ -143,6 +240,88 @@ check("test without code", ShareWire.parse(frame("test"), challenge: challenge, 
 for bad in ["pair", "otp 1234", "123", "123456789", "1234\n1234", ""] {
     check("reject invalid share", ShareWire.parse(frame(bad), challenge: challenge, setup: nil, paired: linkKey) == nil)
 }
+let offerID = Data(repeating: 47, count: 16).base64EncodedString()
+func phoneFrame(_ text: String) -> ShareWire.Request? {
+    ShareWire.parse(frame(text), challenge: challenge, setup: nil, paired: linkKey)
+}
+check("phone mixed case", phoneFrame("code " + offerID + " Hs3-TB7") == .digits(offerID, "Hs3-TB7"))
+check("selected token", phoneFrame("share Hs3-TB7") == .share("Hs3-TB7"))
+for bad in ["H34X", "share code", "share A4-B4 extra", "share 12456", "share A234/56", "share H2--345",
+            "code " + offerID + " 12345", "code " + offerID + " 1ab\n345"] {
+    check("strict letter frame", phoneFrame(bad) == nil)
+}
+check("sms offer", phoneFrame("offer sms " + offerID) == .offer(.sms, offerID))
+check("whatsapp offer", phoneFrame("offer whatsapp " + offerID) == .offer(.whatsapp, offerID))
+check("telegram offer", phoneFrame("offer telegram " + offerID) == .offer(.telegram, offerID))
+check("site-bound SMS offer", phoneFrame("site " + offerID + " 6 login.example.org") ==
+    .offer(.sms, offerID, .init(host:"login.example.org", length:6)))
+for bad in ["6 login.example.org:443", "7 www.example.org/otp", "0 site.net", "06 site.net",
+            "9 site.net", "6 user@example.org", "5 127.0.0.1", "5 xn--brand.com", "6 site.net extra"] {
+    check("reject invalid phone site", phoneFrame("site " + offerID + " " + bad) == nil)
+}
+check("offer response", phoneFrame("digits " + offerID + " 012345") == .digits(offerID, "012345"))
+for bad in ["offer unknown " + offerID, "offer sms short", "offer sms " + offerID + " extra",
+            "copy " + offerID, "digits " + offerID + " 1234a", "digits " + offerID + " 123456789"] {
+    check("reject invalid offer frame", phoneFrame(bad) == nil)
+}
+MainActor.assumeIsolated {
+    let routes: [ShareChannel.Route] = [.wifi,.usb,.bluetooth,.internet]
+    for route in routes {
+        check("internet never pairs", !route.allowsPairing(over:.internet) && !ShareChannel.Route.internet.allowsPairing(over:route))
+        check("USB pairing stays local", route.allowsPairing(over:.usb) == (route == .usb))
+        check("Bluetooth setup requires a Bluetooth channel", route.allowsPairing(over:.bluetooth) == (route == .bluetooth))
+        check("Wi-Fi discovery supports virtual devices", route.allowsPairing(over:.wifi) == (route == .wifi || route == .usb))
+    }
+    let details = ShareLink.advertisement(host: "Test-Mac", publicKey: macSetup.publicKey.derRepresentation)
+    let record = NetService.dictionary(fromTXTRecord: details)
+    check("Wi-Fi discovery protocol", record["v"] == Data("1".utf8))
+    check("Wi-Fi pairing host", record["host"] == Data("Test-Mac.local".utf8))
+    check("Wi-Fi ephemeral public key", record["key"] == Data(AndroidUSB.publicText(macSetup.publicKey.derRepresentation).utf8))
+    check("reconnection backoff cap", [0,1,2,3,6,9].map { ShareLink.retryDelay($0) } == [1,2,4,8,60,60])
+    let descriptor = NearbyReceiver.descriptor(key:linkKey, psm:193)!
+    let advertised = NearbyReceiver.pairingDescriptor("Test-Mac",publicKey:macSetup.publicKey.derRepresentation,psm:193)!
+    check("Bluetooth setup framing", advertised.count == 101 && advertised.prefix(2) == Data([1,193])
+        && advertised.dropFirst(2).prefix(91) == macSetup.publicKey.derRepresentation
+        && advertised.dropFirst(93) == Data("Test-Mac".utf8))
+    check("Bluetooth setup validates name and channel",
+          NearbyReceiver.pairingDescriptor("a.b",publicKey:macSetup.publicKey.derRepresentation,psm:193) == nil &&
+          NearbyReceiver.pairingDescriptor("Test-Mac",publicKey:macSetup.publicKey.derRepresentation,psm:0) == nil)
+    let box = try! AES.GCM.SealedBox(combined:descriptor)
+    let psm = try? AES.GCM.open(box,using:SymmetricKey(data:linkKey),authenticating:Data("Codes Bluetooth v1".utf8))
+    check("Bluetooth channel descriptor", descriptor.count == 31 && psm == Data([1,0,193]))
+    check("Bluetooth requires pairing", NearbyReceiver.descriptor(key:Data(),psm:193) == nil)
+    check("Bluetooth independent reads", NearbyReceiver.descriptor(key:linkKey,psm:193) != descriptor)
+    check("only paired requests can enroll",phoneFrame("internet") == .internet && phoneFrame("internet now") == nil)
+    let ticket = "endpoint" + String(repeating:"a", count:70)
+    let envelope = InternetReceiver.invitation(ticket,key:linkKey,challenge:challenge)!
+    let contents = try! AES.GCM.open(AES.GCM.SealedBox(combined:envelope.dropFirst(2)),
+                                    using:SymmetricKey(data:linkKey),authenticating:challenge)
+    check("encrypted internet setup", contents == Data(ticket.utf8) && envelope.count == ticket.utf8.count+30)
+    check("reject invalid route", !InternetReceiver.validTicket(ticket+" ") && !InternetReceiver.validTicket("endpoint"))
+    let bytes = Data([1,2,3,4])
+    let output = OutputStream.toMemory()
+    let channel = ShareChannel(input:InputStream(data:bytes),output:output,route:.bluetooth)
+    var closeCount = 0
+    channel.closed = { closeCount += 1 }
+    channel.start()
+    var reply: Data?
+    channel.read { read,_ in reply = read }
+    channel.send(bytes)
+    let sent = output.property(forKey:.dataWrittenToMemoryStreamKey) as? Data
+    channel.cancel()
+    channel.cancel()
+    check("Bluetooth streams close once",reply == bytes && sent == bytes && closeCount == 1)
+}
+func emulatorDevice(_ usb: AndroidUSB) async -> AndroidUSB.Device? {
+    guard usb.testEmulator == "emulator-5572", case .found(let device) = await usb.scan() else { return nil }
+    return device
+}
+func hasEmulatorRoute(_ usb: AndroidUSB, _ device: AndroidUSB.Device) async -> Bool {
+    guard let routes = await usb.run(["-t",device.id,"reverse","--list"]) else {
+        print("FAIL reading test cable status"); exit(1)
+    }
+    return AndroidUSB.hasRoute(routes, macPort: usb.macPort)
+}
 if CommandLine.arguments.contains("--share-emulator") {
     // Match and approve only in a dedicated development emulator, never on a hardware device.
     MainActor.assumeIsolated {
@@ -156,16 +335,111 @@ if CommandLine.arguments.contains("--share-emulator") {
             var saved = ""
             link.store = { saved = $0; return true }
             var gotShare = false
-            link.received = { gotShare = $0 == "123456" }
-            link.begin()
+            var gotText = false
+            var sharedLetters = false
+            var receivedLetters = false
+            var prompted = false
+            var matchedSite = false
+            var updating = false
+            var updated = false
+            var beforeReconnect: String?
+            link.received = { value in
+                if value == "123456" { gotShare = true }
+                else if value == "Hg2-L91" { sharedLetters = true }
+                else if value == "074921" && prompted { gotText = true }
+                else { print("FAIL unexpected transfer"); exit(1) }
+            }
+            let discovery = CommandLine.arguments.contains("--wireless")
+            let internet = CommandLine.arguments.contains("--internet")
+            if internet {
+                #if arch(arm64)
+                let arch = "aarch64"
+                #else
+                let arch = "x86_64"
+                #endif
+                link.internet.executable = URL(fileURLWithPath:"../share/.build/transport/v0.40.3/darwin-" + arch).standardizedFileURL
+            }
+            if discovery {
+                link.beginWireless()
+                print("Discovery started")
+                fflush(stdout)
+            } else {
+                link.usb.macPort = 47854
+                link.begin()
+            }
             var last: AndroidUSB.Phase = .idle
             for _ in 0..<900 {
                 try? await Task.sleep(nanoseconds: 200_000_000)
-                if gotShare {
+                if internet && gotShare {
+                    check("authenticated remote test",link.lastTest == .internet)
+                    guard let offer = link.available.first else { continue }
+                    guard offer.conn.route == .internet, offer.source == .sms,
+                          await link.take(offer.id) == "074921" else {
+                        print("FAIL authenticated remote request")
+                        exit(1)
+                    }
+                    check("remote offer consumed", link.available.isEmpty)
+                    link.enableInternet(false)
+                    check("disable drops endpoint", !link.internetEnabled && link.internet.ticket == nil && link.internetStatus == .off)
+                    link.forget()
+                    print(failures == 0 ? "INTERNET PASS" : "INTERNET FAIL")
+                    exit(failures == 0 ? 0 : 1)
+                }
+                if gotShare && !updating {
+                    updating = true
+                    link.begin(update: true)
+                }
+                if let offer = link.available.first {
+                    check("updated companion", updated)
+                    if gotText && !receivedLetters {
+                        check("letters require explicit selection", offer.site == nil && offer.source == .sms)
+                        let code = await link.take(offer.id)
+                        guard code == "Xs3-7YZ" else { print("FAIL letter SMS"); exit(1) }
+                        receivedLetters = true
+                        print("SMS letters complete")
+                        fflush(stdout)
+                    } else if gotText {
+                        var page = FrontContext()
+                        page.bundleID = "com.apple.Safari"
+                        page.host = "login.example.org"
+                        page.pageURL = "https://login.example.org/otp"
+                        page.prompt.inspect("Enter your 6-digit SMS code")
+                        let match = Routing.suggestions(for: page, local: LocalAccounts(), codes: [], links: [], phone: link.choices).automatic
+                        guard match?.id == offer.id else { print("FAIL phone origin match"); exit(1) }
+                        matchedSite = await link.take(offer.id) == "032193"
+                        check("matching SMS requested by shortcut", matchedSite)
+                    } else {
+                        try? await Task.sleep(nanoseconds: 12_000_000_000)
+                        check("explicit request before transfer", gotShare && !gotText && offer.source == .sms && offer.site == nil)
+                        prompted = true
+                        let clock = ProcessInfo.processInfo.systemUptime
+                        let selected = link.choices.first
+                        check("picker sees exact phone offer", selected?.id == offer.id && selected?.source == .sms)
+                        let digits = await link.take(offer.id)
+                        gotText = digits == "074921"
+                        print("Phone request to digits", Int((ProcessInfo.processInfo.systemUptime-clock)*1000), "ms")
+                        print("SMS selection complete")
+                        fflush(stdout)
+                    }
+                    check("consumed offers disappear", link.choices.isEmpty)
+                    let duplicate = await link.take(offer.id)
+                    check("no request replay", duplicate == nil)
+                    if !gotText { print("FAIL phone selection"); exit(1) }
+                }
+                if gotText && matchedSite {
+                    check("user selected letters and numbers", sharedLetters && receivedLetters)
                     check("phone credential saved", !saved.isEmpty)
                     check("connection test", link.tested)
                     link.forget()
                     check("forget", !link.paired && !link.listening && saved.isEmpty)
+                    if let device = await emulatorDevice(link.usb) {
+                        for _ in 0..<20 {
+                            if !(await hasEmulatorRoute(link.usb, device)) { break }
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                        }
+                        let routeLeft = await hasEmulatorRoute(link.usb, device)
+                        check("forget releases the USB port", !routeLeft)
+                    } else { check("emulator still available", false) }
                     print(failures == 0 ? "SHARE PASS" : "SHARE FAIL")
                     exit(failures == 0 ? 0 : 1)
                 }
@@ -181,7 +455,46 @@ if CommandLine.arguments.contains("--share-emulator") {
                         print("FAIL phone confirmation"); exit(1)
                     }
                     link.acceptMatch()
-                case .success: link.cancelSetup()
+                case .success:
+                    if internet {
+                        link.cancelSetup()
+                        check("internet off by default",!link.internetEnabled && link.internet.ticket == nil)
+                        link.enableInternet(true)
+                        for _ in 0..<120 {
+                            if link.internetStatus == .ready { break }
+                            try? await Task.sleep(nanoseconds:200_000_000)
+                        }
+                        guard link.internetStatus == .ready else { print("FAIL internet startup",link.internetStatus); exit(1) }
+                        print("Internet ready")
+                        fflush(stdout)
+                        continue
+                    }
+                    if discovery {
+                        check("Wi-Fi credential saved", !saved.isEmpty && link.paired)
+                        link.forget()
+                        print(failures == 0 ? "WIRELESS PASS" : "WIRELESS FAIL")
+                        exit(failures == 0 ? 0 : 1)
+                    }
+                    if updating {
+                        if !link.reconnectingUSB {
+                            guard let device = await emulatorDevice(link.usb),
+                                  await hasEmulatorRoute(link.usb, device) else {
+                                print("FAIL no test cable"); exit(1)
+                            }
+                            beforeReconnect = saved
+                            await link.usb.detach(device)
+                            guard !(await hasEmulatorRoute(link.usb, device)) else {
+                                print("FAIL test cable disconnect"); exit(1)
+                            }
+                            link.begin(reconnectUSB: true)
+                            continue
+                        }
+                        check("reconnect preserves pairing", beforeReconnect == saved && link.paired && !link.tested)
+                        updated = true
+                        print("Companion updated")
+                        fflush(stdout)
+                    }
+                    link.cancelSetup()
                 case .error: exit(1)
                 default: break
                 }
@@ -191,7 +504,13 @@ if CommandLine.arguments.contains("--share-emulator") {
         app.run()
     }
 }
-if CommandLine.arguments.contains("--panel") {
+if CommandLine.arguments.contains("--web-fields") {
+    MainActor.assumeIsolated { testWebFields() }
+}
+if CommandLine.arguments.contains("--fields") {
+    MainActor.assumeIsolated { testFieldDelivery() }
+}
+if CommandLine.arguments.contains("--panel") || CommandLine.arguments.contains("--live-picker") {
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -199,6 +518,11 @@ if CommandLine.arguments.contains("--panel") {
             let sample = ["Demo: Red", "Demo: Blue", "Demo: Yellow"].map {
                 PickerAccount(accountID: UUID(), name: $0, code: "000000",
                               expires: Date().addingTimeInterval(22), period: 30, matched: false)
+            }
+            if CommandLine.arguments.contains("--live-picker") {
+                await livePickerChecks(app, sample: sample)
+                print(failures == 0 ? "LIVE PICKER PASS" : "\(failures) FAILED")
+                exit(failures == 0 ? 0 : 1)
             }
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             for test in ["search", "click", "escape"] {
@@ -228,7 +552,7 @@ if CommandLine.arguments.contains("--panel") {
                     check("search by typing", panel.list?.rows.map(\.name) == ["Demo: Blue"])
                     type(36, "\r")
                 } else if test == "click" {
-                    let point = NSPoint(x: 140, y: panel.frame.height - 212)
+                    let point = NSPoint(x: 140, y: panel.frame.height - 236)
                     for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                         panel.sendEvent(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
@@ -243,6 +567,8 @@ if CommandLine.arguments.contains("--panel") {
                 check("picked by \(test)", picked?.name == expected)
                 check("front application preserved", NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
             }
+            await livePillChecks(app)
+            await livePickerChecks(app, sample: sample)
             print(failures == 0 ? "PANEL PASS" : "\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }
@@ -252,6 +578,9 @@ if CommandLine.arguments.contains("--panel") {
 if CommandLine.arguments.contains("--layout") {
     MainActor.assumeIsolated {
         _ = NSApplication.shared
+        renderPillExamples()
+        renderInlineExamples()
+        renderOfferExamples()
         check("issuer logo", BrandIcon.image(for: "GitHub") != nil)
         check("host logo", BrandIcon.image(for: "vercel.com") != nil)
         check("alias logo", BrandIcon.image(for: "Amazon Web Services") != nil)
@@ -275,7 +604,7 @@ if CommandLine.arguments.contains("--layout") {
         list.query = ""
         var chosen: UUID?
         list.choose = { chosen = $0?.id }
-        let panel = AccountPanel(contentRect: NSRect(x: 0, y: 0, width: 456, height: list.height),
+        let panel = AccountPanel(contentRect: NSRect(x: 0, y: 0, width: AccountList.width, height: list.height),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.list = list
         @MainActor func press(_ code: UInt16) {
@@ -298,7 +627,7 @@ if CommandLine.arguments.contains("--layout") {
             panel.appearance = NSAppearance(named: look)
             RunLoop.main.run(until: Date().addingTimeInterval(0.25))
             chooser.layoutSubtreeIfNeeded()
-            check("picker layout", chooser.fittingSize == NSSize(width:456, height:list.height))
+            check("picker layout", chooser.fittingSize == NSSize(width: AccountList.width, height: list.height))
             if let rep = chooser.bitmapImageRepForCachingDisplay(in: chooser.bounds) {
                 chooser.cacheDisplay(in: chooser.bounds, to: rep)
                 let file = URL(fileURLWithPath: ".build/picker-\(name).png")
@@ -334,22 +663,61 @@ if CommandLine.arguments.contains("--layout") {
         check("advanced opens", model.showsAdvanced)
         model.edit(.authenticator)
         model.secret = "dummy"
-        check("setup remains inside advanced", model.showsAdvanced)
+        check("setup sits outside advanced", !model.showsAdvanced)
         model.edit(nil)
-        check("closing advanced clears setup", model.secret.isEmpty && !model.showsAdvanced)
+        check("closing clears setup", model.secret.isEmpty && !model.showsAdvanced)
+        // An export arrives in parts. Each part is saved as it is read, to in-memory storage here.
+        var stored = ""
+        LocalAccounts.shared.store = { stored = $0; return true }
+        let first = exportLink([exportEntry("first-part-key-00000", "one@example.com", "Linear"),
+                                exportEntry("first-part-key-11111", "two@example.com", "Figma")], size: 2, index: 0)
+        let second = exportLink([exportEntry("second-part-key-0000", "three@example.com", "Notion"),
+                                 exportEntry("counter-based-key-00", "Old", "Bank", type: 1)], size: 2, index: 1)
+        model.edit(.authenticator)
+        model.secret = first
+        model.submit()
+        check("export pasted as a link", model.editor == .scan && model.progress == [1, 2] && !model.finished)
+        check("first part saved", LocalAccounts.shared.accounts.count == 2 && stored.contains("Linear"))
+        model.accept([first])
+        check("same code twice", LocalAccounts.shared.accounts.count == 2 && model.progress == [1, 2])
+        model.accept(["https://example.com"])
+        check("unrelated QR keeps scanning", model.scanNote != nil && !model.finished)
+        model.accept([second])
+        check("export complete", model.finished && model.progress == nil && model.scanNote == nil)
+        expect("import summary", model.importSummary, "Added 3 accounts. 1 uses a kind of code Codes can’t generate.")
+        check("camera never started", model.camera == .off)
+        model.accept([exportLink([exportEntry("later-export-key-0000", "four@example.com", "Sentry")], id: 9)])
+        expect("another export after finishing", model.importSummary, "Added 1 account.")
+        check("later export saved", model.finished && LocalAccounts.shared.accounts.count == 4)
+        model.edit(nil)
+        model.accept([first, second])
+        expect("import again", model.importSummary, "Those 2 accounts are already here.")
+        model.edit(nil)
+        check("scanner closes clean", !model.finished && model.progress == nil && model.editor == nil)
+        model.accept([vector])
+        check("single site QR fills the form", model.editor == .authenticator && model.secret == vector && model.label == "Example:me")
+        model.edit(nil)
+        model.accept([])
+        check("unreadable image explains", model.editor == .authenticator && model.error != nil)
+        model.edit(nil)
+        LocalAccounts.shared.store = { _ in false }
+        model.accept([exportLink([exportEntry("unsaved-key-00000000", "x", "y")], id: 5)])
+        check("failed save is reported", model.scanNote != nil && !model.finished && LocalAccounts.shared.accounts.count == 4)
+        model.edit(nil)
         model.edit(.email)
-        check("email hides local authenticator", !model.showsAdvanced)
+        check("email closes advanced", !model.showsAdvanced)
         model.edit(nil)
         let view = SettingsView(model: model)
         let host = NSHostingView(rootView: view)
-        var advancedHeight: CGFloat = 0
-        for mode in [nil, SettingsModel.Editor.email, .advanced, .authenticator] {
+        var plainHeight: CGFloat = 0
+        for mode in [nil, SettingsModel.Editor.email, .advanced, .authenticator, .scan] {
             model.edit(mode)
             RunLoop.main.run(until: Date().addingTimeInterval(0.15))
             let size = host.fittingSize
             check("layout", size.width >= 480 && size.height > 200 && size.height < 750)
-            if mode == .advanced { advancedHeight = size.height }
-            if mode == .authenticator { check("setup form expands advanced", size.height > advancedHeight) }
+            if mode == nil { plainHeight = size.height }
+            // The setup-key form takes the place of the account list, so only the scanner is always taller.
+            if mode == .scan { check("scanner expands the window", size.height > plainHeight) }
             print("Layout", size)
             host.setFrameSize(size)
             host.layoutSubtreeIfNeeded()

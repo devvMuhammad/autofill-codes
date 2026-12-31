@@ -1,0 +1,65 @@
+Codes  •  Beta
+macOS 13 or later  ·  Apple silicon and Intel  ·  Optional Android 12+
+
+Try it in a minute
+
+1. Move Codes.app into Applications and open it. Look for the key in the
+   menu bar. This beta uses an Apple Development signature and has not
+   been notarized. macOS may block it. Install only a copy you trust.
+   Apple’s guidance is at https://support.apple.com/en-us/102445
+
+2. Choose Settings → Try picker. Type vpn, press Return, and look for the
+   sample result in Settings. Try the arrow keys, the clock and shield,
+   or press Esc to dismiss. Samples stay separate from your accounts.
+
+3. For real fills, enable Automatic paste in Settings and allow macOS
+   Accessibility access. Choose your own source below. Use a test account
+   first. Keep setup keys and verification codes private.
+
+4. Put the cursor in a verification field and press Option + Command + C.
+   You can change this shortcut in Settings. One verified match fills
+   directly. If several fit, choose one in the picker. If the field rejects
+   paste, check the field before using the code shown.
+
+   Press once. Pressing again while Fetching cancels the lookup.
+   Gmail checks can take up to eight seconds. If you see Not found,
+   choose Try again. If a row appears beside the empty field, press
+   Tab or click it to fill or review. Esc dismisses it.
+
+Choose a source
+
+• Apple Mail or Messages — Enable it under On this Mac. Keep Mail running.
+  macOS may ask for Automation for Mail or Full Disk Access for Messages.
+  Enable only the sources you want.
+• Email — Add an IMAP inbox with an app password.
+• Authenticator — Import a Google Authenticator export, add a setup key
+  or use the QR button on a setup page. Codes are generated on the Mac.
+• Android (optional) — For SMS, WhatsApp or Telegram, install the separate
+  Codes Share APK on your phone. The combined beta includes it in Android.
+  In Mac Settings choose Android → Pair over Bluetooth.
+  Tap Pair over Bluetooth on the phone and allow Nearby devices.
+  Tap Connect and confirm only if the characters on both screens match.
+  Turn on the sources you want and tap Test connection. If you prefer
+  Wi-Fi, choose Android → ⋯ → Pair over Wi-Fi on the Mac and tap
+  Pair over Wi-Fi on the phone.
+  Hidden previews may require manual sharing. SMS website matching is
+  optional.
+
+  Already paired? Keep the pairing. Enable Bluetooth in the Mac’s
+  Android menu and in Connections on the phone. This works even when
+  campus or guest Wi-Fi prevents devices from reaching each other.
+
+  Internet fallback starts off. To use it away from your Mac, first
+  connect locally. Enable Internet in the Mac’s Android menu, then
+  choose Connections → Enable internet on the phone. This can use
+  mobile data. An iroh relay can see IP addresses and connection
+  activity. Codes remain encrypted between paired devices.
+
+Codes never presses Return to submit a website form. A site may submit
+on its own. Single-field fills can put the code on the local clipboard
+for up to a minute. Anyone using your unlocked Mac can access your codes.
+
+Report problems at https://github.com/devvMuhammad/autofill-codes/issues
+Include the macOS version, app or browser, the type of code,
+what you expected and the status you saw. Leave out codes, QR images,
+messages, account names and sign-in links.

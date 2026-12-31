@@ -2,54 +2,53 @@ package app.codes.share;
 
 import android.app.*;
 import android.content.*;
-import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.security.keystore.*;
 import java.util.Base64;
-import android.view.*;
-import android.widget.*;
+import android.view.WindowManager;
+import android.widget.Toast;
 import java.io.*;
-import java.net.*;
-import java.nio.charset.StandardCharsets;
+import android.provider.Settings;
 import java.security.*;
 import java.security.spec.*;
-import java.util.Arrays;
+
 import javax.crypto.*;
 import javax.crypto.spec.*;
 
-// No services, notification access, SMS permission or clipboard monitoring.
-// Only a single selected number can be sent, from a visible confirmation screen.
 public final class ShareActivity extends Activity {
     private static final String ALIAS = "codes.share";
     private SharedPreferences prefs;
-    private LinearLayout body;
-    private boolean pairing, active;
+    private ShareUi ui;
+    private boolean pairing, active, wireless, home, returnHome, usb;
+    private MacDiscovery discovery;
+    private Thread nearbyScan;
+    private BluetoothMac.Setup nearbySetup;
     private String host, fallback, code, fingerprint;
     private byte[] publicKey;
     private SecretKey key;
-    private volatile Socket connection;
+    private volatile MacConnection.Dial connection;
+    private String awaiting, pairedAlias;
 
-    private static byte[] bytes(String s) { return s.getBytes(StandardCharsets.US_ASCII); }
+    private final Runnable clearTest = () -> {
+        if (home && !active) ui.connection(ShareUi.Connection.PAIRED);
+    };
     private static String encode(byte[] b) { return Base64.getEncoder().encodeToString(b); }
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         prefs = getSharedPreferences("link", MODE_PRIVATE);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        body = new LinearLayout(this);
-        body.setPadding(dp(30), dp(44), dp(30), dp(40));
-        body.setGravity(Gravity.CENTER_VERTICAL);
-        body.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(body);
-        setContentView(scroll);
+        ui = new ShareUi(this);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
         try {
             Intent i = getIntent();
             pairing = "app.codes.share.PAIR".equals(i.getAction()) && i.getComponent() != null
                 && "app.codes.share.UsbSetup".equals(i.getComponent().getClassName());
             if (pairing) {
+                usb = i.getBooleanExtra("usb",false);
                 host = i.getStringExtra("host");
                 fallback = i.getStringExtra("ip");
                 if (host == null || !host.matches("[A-Za-z0-9-]{1,63}\\.local") ||
@@ -57,30 +56,173 @@ public final class ShareActivity extends Activity {
                 prepareKey(i.getStringExtra("mac"));
                 startPage();
             } else if (prefs.contains("host")) {
-                host = prefs.getString("host", "");
-                fallback = prefs.getString("ip", "");
-                KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-                store.load(null);
-                key = (SecretKey)store.getKey(prefs.getString("alias", ""), null);
-                if (key == null) throw new IOException();
+                loadMac();
                 if (Intent.ACTION_SEND.equals(i.getAction())) {
-                    CharSequence text = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
-                    if (text != null && text.length() <= 16) code = text.toString().replace(" ", "").replace("-", "");
-                    if (code == null || !code.matches("[0-9]{4,8}")) {
-                        page("Select just the digits", "Share a single 4–8 digit code instead of the full message.");
-                        button("Done", this::finish);
+                    code = CodeText.selected(i.getCharSequenceExtra(Intent.EXTRA_TEXT));
+                    if (code == null) {
+                        ui.begin(false,null);
+                        ui.symbol(R.drawable.alert,true);
+                        ui.title("Select just the code","Share 4–8 letters or digits. Leave out the rest of the message.");
+                        ui.actions("Done",this::finish,null,null);
                         return;
                     }
                 }
                 startPage();
-            } else {
-                page("Connect your Mac", "Open Codes settings on your Mac and choose Connect Android. You’ll need a USB data cable once.");
-                button("Done", this::finish);
+            } else welcome();
+        } catch (Exception e) { unavailable(); }
+    }
+
+    private void loadMac() throws Exception {
+        usb = prefs.getBoolean(MacRoute.USB_ENABLED, false);
+        host = prefs.getString("host", "");
+        fallback = prefs.getString("ip", "");
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        pairedAlias = prefs.getString("alias", "");
+        key = (SecretKey)store.getKey(pairedAlias, null);
+        if (key == null) throw new IOException();
+    }
+
+    private String macName() { return host.replace(".local",""); }
+
+    private void unavailable() {
+        ui.begin(false,null);
+        ui.symbol(R.drawable.alert,true);
+        ui.title("Set up again","Open Android settings in Codes on your Mac to start a new pairing.");
+        ui.pairingChoices(this::startNearbySetup,this::findMac);
+    }
+
+    private void welcome() {
+        home = returnHome = usb = wireless = pairing = false;
+        pairedAlias = host = fallback = code = fingerprint = null;
+        publicKey = null;
+        key = null;
+        ui.begin(false,this::help);
+        ui.welcome(this::startNearbySetup,this::findMac);
+    }
+
+    // The dispatcher handles Back from Android 13 onward.
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() { back(); }
+
+    private void back() {
+        if (!active && (discovery != null || wireless)) {
+            if (discovery != null) discovery.stop();
+            discovery = null;
+            cancelNearbyScan();
+            pairing = wireless = false;
+            if (returnHome) {
+                try { loadMac(); startPage(); } catch (Exception e) { unavailable(); }
+            } else welcome();
+        } else finish();
+    }
+
+    private void cancelNearbyScan() {
+        if (nearbyScan!=null) nearbyScan.interrupt();
+        nearbyScan=null;
+        nearbySetup=null;
+    }
+
+    private void startNearbySetup() {
+        if (active) return;
+        if (BluetoothMac.permitted(this)) findNearby();
+        else requestPermissions(BluetoothMac.PERMISSIONS,3);
+    }
+
+    private void findNearby() {
+        if (active || isFinishing() || isDestroyed()) return;
+        if (discovery!=null) discovery.stop();
+        discovery=null;
+        cancelNearbyScan();
+        if (home) returnHome=true;
+        home=usb=pairing=false;
+        wireless=true;
+        ui.begin(false,null);
+        ui.hero();
+        ui.title("Looking for your Mac","In Codes on your Mac, choose Settings → Android → Pair over Bluetooth. If a phone is already saved, look under ⋯.");
+        ui.waiting();
+        ui.actions(null,null,"Cancel",this::back);
+        if (!BluetoothMac.available(this)) { nearbyMissing(); return; }
+        nearbyScan=new Thread(() -> {
+            Thread scan = Thread.currentThread();
+            try {
+                BluetoothMac.Setup setup=BluetoothMac.findSetup(getApplicationContext());
+                runOnUiThread(() -> {
+                    if (nearbyScan!=scan || isFinishing() || isDestroyed()) return;
+                    nearbyScan=null;
+                    try {
+                        prepareKey(setup.invite.publicKey);
+                        nearbySetup=setup;
+                        host=setup.invite.host;
+                        fallback="";
+                        pairing=true;
+                        startPage();
+                    } catch (Exception e) { nearbyMissing(); }
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nearbyScan==scan && !isFinishing() && !isDestroyed()) nearbyMissing();
+                });
             }
-        } catch (Exception e) {
-            page("Set up again", "Start a new connection from Codes on your Mac.");
-            button("Close", this::finish);
-        }
+        },"Codes Bluetooth setup");
+        nearbyScan.start();
+    }
+
+    private void nearbyMissing() {
+        cancelNearbyScan();
+        ui.begin(false,null);
+        ui.symbol(R.drawable.bluetooth,true);
+        ui.title("Can’t find your Mac",BluetoothMac.permitted(this) ?
+            "Turn on Bluetooth on both devices and open Pair over Bluetooth in Codes on your Mac." :
+            "Allow Nearby devices for Codes Share in Android settings, or pair over Wi-Fi instead.");
+        ui.actions("Try again",this::startNearbySetup,"Cancel",this::back);
+    }
+
+    private void findMac() {
+        if (active) return;
+        cancelNearbyScan();
+        usb = false;
+        if (discovery != null) discovery.stop();
+        if (home) returnHome = true;
+        home = false;
+        discovery = new MacDiscovery(this, new MacDiscovery.UI() {
+            @Override public void show(String[] devices) {
+                ui.begin(false,ShareActivity.this::help);
+                ui.hero();
+                if (devices.length == 0) {
+                    ui.title("Looking for Macs","In Codes on your Mac, choose Pair over Wi-Fi. Keep both devices on the same Wi-Fi.");
+                    ui.waiting();
+                } else {
+                    ui.title("Choose your Mac","Select the Mac where you started pairing.");
+                    for (String name : devices) ui.deviceName(name.substring("Codes – ".length()), () -> {
+                        ui.begin(false,null);
+                        ui.hero();
+                        ui.title("Checking your Mac","Keep Codes open on both devices.");
+                        ui.waiting();
+                        ui.actions(null,null,"Cancel",ShareActivity.this::back);
+                        discovery.resolve(name);
+                    });
+                }
+                ui.actions(null,null,"Cancel",ShareActivity.this::back);
+            }
+            @Override public void resolved(String resolvedHost, String address, String publicKey) {
+                try {
+                    prepareKey(publicKey);
+                    host = resolvedHost;
+                    fallback = address;
+                    pairing = true;
+                    wireless = true;
+                    startPage();
+                } catch (Exception e) { failed(); }
+            }
+            @Override public void failed() {
+                ui.begin(false,ShareActivity.this::help);
+                ui.symbol(R.drawable.wifi,true);
+                ui.title("Can’t find your Mac","Campus and guest Wi-Fi can block nearby devices. Choose Pair over Bluetooth on your Mac and here, or retry with Pair over Wi-Fi open.");
+                ui.actions("Pair over Bluetooth",ShareActivity.this::startNearbySetup,"Retry Wi-Fi",ShareActivity.this::findMac);
+            }
+        });
+        discovery.start();
     }
 
     private void prepareKey(String mac) throws Exception {
@@ -101,29 +243,236 @@ public final class ShareActivity extends Activity {
 
     private void startPage() {
         if (pairing) {
-            page(prefs.contains("host") ? "Replace your Mac?" : "Connect this Mac?",
-                "Only continue if you started setup on this Mac. You’ll confirm a matching text there. Each share needs your approval.");
-            text(host.replace(".local",""), 18, true);
-            button("Connect", this::submit);
+            boolean replace = prefs.contains("host");
+            ui.begin(false,null);
+            ui.hero();
+            ui.title(replace ? "Replace your Mac?" : "Connect this Mac?",
+                "Only continue if you started setup on this Mac. " +
+                (usb ? "Keep the USB cable connected. " : "") +
+                (replace ? "This replaces your current pairing and turns off all sources." :
+                    "You’ll choose which sources to enable after pairing."));
+            ui.deviceName(macName(),null);
+            ui.actions("Connect",this::submit,"Cancel",this::back);
         } else if (code != null) {
-            page("Send to your Mac?", host.replace(".local","") + " will receive only these digits.");
-            text(code, 36, true);
-            button("Send code", this::submit);
+            ui.begin(false,null);
+            ui.symbol(R.drawable.share,false);
+            ui.title("Send to your Mac?", "Only this code will go to " + macName() + ".");
+            ui.token(code);
+            ui.actions("Send code",this::submit,"Cancel",this::finish);
         } else {
-            page("Ready to share", "Select the digits in a message, then tap Share → Codes Share. Keep both devices on the same Wi-Fi.");
-            text(host.replace(".local",""), 18, true);
-            button("Test connection", this::submit);
-            link("Forget Mac", () -> new AlertDialog.Builder(this).setTitle("Forget this Mac?")
-                .setMessage("You’ll need USB to connect again.").setNegativeButton("Cancel", null)
-                .setPositiveButton("Forget", (d,w) -> { forget(); finish(); }).show());
-            return;
+            home = true;
+            returnHome = false;
+            ui.begin(true,this::manage);
+            ui.mac(macName().replace('-', ' '),this::submit);
+            ui.connections(this::connections);
+            ui.sourceHeader(this::help);
+            ui.source(PhoneOffer.SMS,R.drawable.sms,"SMS","New text messages",() -> source(PhoneOffer.SMS,"SMS"));
+            ui.source(PhoneOffer.MATCH_SITES,R.drawable.globe,"Match SMS websites","Fill on the exact site",this::siteMatching);
+            ui.source(PhoneOffer.WHATSAPP,R.drawable.whatsapp,"WhatsApp","Notification previews",() -> source(PhoneOffer.WHATSAPP,"WhatsApp"));
+            ui.source(PhoneOffer.TELEGRAM,R.drawable.telegram,"Telegram","Notification previews",() -> source(PhoneOffer.TELEGRAM,"Telegram"));
+            ui.refreshSources();
+            ui.manual(this::manual);
         }
-        link("Cancel", this::finish);
     }
 
-    private void forget() {
+    private void connections() {
+        if (active || !sameMac()) return;
+        boolean nearby=prefs.getBoolean(BluetoothMac.ENABLED,false);
+        ui.openSheet(R.drawable.bluetooth,"Connections",
+            "Codes picks one available connection for each request. Test a specific connection even with a cable attached.",false);
+        if (nearby && BluetoothMac.permitted(this)) {
+            ui.sheetAction(R.drawable.bluetooth,"Test Bluetooth",false,() -> submit(MacConnection.Route.BLUETOOTH));
+            ui.sheetAction(R.drawable.close,"Turn off Bluetooth sharing",false,() -> {
+                if (!sameMac()) return;
+                prefs.edit().remove(BluetoothMac.ENABLED).apply();
+                PhoneOffer.cancelAll();
+                BluetoothMac.clear();
+                ui.connection(ShareUi.Connection.PAIRED);
+            });
+        } else ui.sheetAction(R.drawable.bluetooth,"Enable Bluetooth",false,this::enableBluetooth);
+        if (prefs.contains(InternetMac.ENTRY)) {
+            ui.sheetAction(R.drawable.globe,"Test internet",false,() -> submit(MacConnection.Route.INTERNET));
+            ui.sheetAction(R.drawable.close,"Turn off internet fallback",false,() -> {
+                if (!sameMac()) return;
+                prefs.edit().remove(InternetMac.ENTRY).apply();
+                PhoneOffer.cancelAll();
+                ui.connection(ShareUi.Connection.PAIRED);
+            });
+        } else ui.sheetAction(R.drawable.globe,"Enable internet",false,this::enableInternet);
+        ui.sheetAction(R.drawable.wifi,"Test Wi-Fi",false,() -> submit(MacConnection.Route.WIFI));
+        if (usb) ui.sheetAction(R.drawable.laptop,"Test USB",false,() -> submit(MacConnection.Route.USB));
+    }
+
+    private void enableInternet() {
+        ui.openSheet(R.drawable.globe,"Connect from anywhere",
+            "Enable Internet in Codes → Settings → Android → ⋯ on the Mac first. Keep Bluetooth, Wi-Fi or USB connected during setup.\n\nWhen nearby connections fail, Codes Share can use mobile data and an iroh relay. The relay can see network details such as IP addresses. Codes stay encrypted.",false);
+        ui.confirm("Enable and test",false,() -> {
+            if (!sameMac() || active) return;
+            active=true;
+            getWindow().getDecorView().removeCallbacks(clearTest);
+            ui.connection(ShareUi.Connection.CHECKING);
+            new Thread(() -> {
+                MacConnection.Dial dial=new MacConnection.Dial();
+                connection=dial;
+                boolean linked=false;
+                try (MacConnection.Dial ignored=dial) {
+                    if (isFinishing() || isDestroyed()) throw new IOException();
+                    MacConnection local=dial.open(this,prefs,key,pairedAlias,host,fallback,usb,false,null);
+                    if (isFinishing() || isDestroyed()) throw new IOException();
+                    InternetMac.enroll(local,prefs,key,pairedAlias);
+                    linked=true;
+                } catch (Exception ignored) {
+                } finally { connection=null; }
+                final boolean ok=linked;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    active=false;
+                    if (!home || !sameMac()) return;
+                    if (ok) submit(MacConnection.Route.INTERNET);
+                    else ui.enrollmentFailed(this::enableInternet);
+                });
+            },"Codes internet setup").start();
+        });
+    }
+
+    private void enableBluetooth() {
+        ui.openSheet(R.drawable.bluetooth,"Connect nearby",
+            "On your Mac, open Codes → Settings → Android → ⋯ → Enable Bluetooth. Allow Bluetooth on both devices. Codes Share looks for your paired Mac when you test the connection or have a code to share.",false);
+        ui.confirm("Enable and test",false,() -> {
+            if (!sameMac()) return;
+            if (BluetoothMac.permitted(this)) completeBluetooth();
+            else requestPermissions(BluetoothMac.PERMISSIONS,2);
+        });
+    }
+
+    private void completeBluetooth() {
+        if (!home || !sameMac()) return;
+        if (!BluetoothMac.permitted(this)) {
+            Toast.makeText(this,"Allow Nearby devices to use Bluetooth.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        prefs.edit().putBoolean(BluetoothMac.ENABLED,true).apply();
+        submit(MacConnection.Route.BLUETOOTH);
+    }
+
+    private void manage() {
+        if (active) return;
+        ui.openSheet(R.drawable.laptop,macName(),usb ?
+            "Use the same Wi-Fi or connect the cable and choose Reconnect USB in Codes on your Mac." :
+            "Paired with this phone. Keep both devices on the same Wi-Fi.",false);
+        ui.sheetAction(R.drawable.bluetooth,"Connections",false,this::connections);
+        ui.sheetAction(R.drawable.bluetooth,"Pair over Bluetooth",false,this::startNearbySetup);
+        ui.sheetAction(R.drawable.wifi,"Pair another Mac",false,this::findMac);
+        ui.sheetAction(R.drawable.unlink,"Forget Mac",true,() -> {
+            ui.openSheet(R.drawable.unlink,"Forget this Mac?",
+                "Codes Share will stop offering codes to " + macName() + ". You’ll need to pair again to reconnect.",true);
+            ui.confirm("Forget",true,() -> {
+                if (!sameMac()) return;
+                if (forget()) { welcome(); }
+                else Toast.makeText(this,"Couldn’t remove the pairing. Try again.",Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void manual() {
+        ui.openSheet(R.drawable.share,"Share a code manually",
+            "Select just the code in an app on your phone. Tap Share and choose Codes Share. Check the Mac name, then tap Send code.\n\nOn your Mac, press your Codes shortcut and choose Shared code within 30 seconds.",false);
+        ui.confirm("Got it",false,() -> {});
+    }
+
+    private void help() {
+        ui.openSheet(R.drawable.shield,"How sharing works",
+            "Press your Codes shortcut in a verification field on your Mac. Anyone using that Mac can request an offered code for 30 seconds.\n\nOnly the source is announced by default. Messages stay on your phone. Optional SMS matching adds the website and digit count.\n\nKeep Codes running on your Mac. Use Bluetooth, the same Wi-Fi or a paired USB cable.",false);
+        ui.confirm("Got it",false,() -> {});
+    }
+
+    private boolean sameMac() {
+        if (pairedAlias != null && pairedAlias.equals(prefs.getString("alias", null))) return true;
+        finish();
+        return false;
+    }
+
+    private void siteMatching() {
+        if (!sameMac()) return;
+        if (prefs.getBoolean(PhoneOffer.MATCH_SITES,false)) {
+            prefs.edit().remove(PhoneOffer.MATCH_SITES).apply();
+            PhoneOffer.cancel(PhoneOffer.SMS);
+            ui.refreshSources();
+            return;
+        }
+        ui.openSheet(R.drawable.globe,"Fill matching SMS codes?",
+            "If a text ends with a website and code, Codes Share will include the website and digit count in its offer to " + macName() +
+            ".\n\nYour shortcut can request the code on that exact site. Other texts still need a selection. No sender or full message is sent. Requires Codes 0.6.3 or later.",false);
+        ui.confirm("Enable matching",false,() -> {
+            if (!sameMac() || !PhoneOffer.enabled(this,PhoneOffer.SMS)) return;
+            prefs.edit().putBoolean(PhoneOffer.MATCH_SITES,true).apply();
+            ui.refreshSources();
+        });
+    }
+
+    private void source(String id, String label) {
+        if (!sameMac()) return;
+        boolean sms = PhoneOffer.SMS.equals(id);
+        if (PhoneOffer.enabled(this,id)) {
+            SharedPreferences.Editor change = prefs.edit().remove(id);
+            if (sms) change.remove(PhoneOffer.MATCH_SITES);
+            change.apply();
+            PhoneOffer.cancel(id);
+            ui.refreshSources();
+            return;
+        }
+        ui.openSheet(R.drawable.shield,"Use " + label + " codes?",
+            (sms ? "Codes Share checks new SMS messages on this phone for sign-in codes. It cannot read your inbox." :
+             "Android notification access covers all apps. Codes Share checks only new previews from sources you turn on. Hidden codes stay unavailable.") +
+            "\n\nAnyone using " + macName() + " can request each offered code for 30 seconds. No sender, conversation or message text is sent. Turn this off here at any time.",false);
+        ui.confirm("Continue",false,() -> {
+            if (!sameMac()) return;
+            awaiting = id;
+            if (PhoneOffer.permitted(this,id)) { finishPermission(); return; }
+            if (sms) {
+                requestPermissions(new String[]{android.Manifest.permission.RECEIVE_SMS},1);
+            } else {
+                ComponentName listener = new ComponentName(this,WhatsAppNotices.class);
+                Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,listener.flattenToString());
+                try { startActivity(intent); }
+                catch (ActivityNotFoundException | SecurityException e) {
+                    try { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
+                    catch (ActivityNotFoundException | SecurityException ignored) { finishPermission(); }
+                }
+            }
+        });
+    }
+
+    private void finishPermission() {
+        if (awaiting == null || !home || !sameMac()) return;
+        if (PhoneOffer.permitted(this,awaiting)) prefs.edit().putBoolean(awaiting,true).apply();
+        else ui.missingAccess(awaiting);
+        awaiting = null;
+        ui.refreshSources();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (!home || !sameMac()) return;
+        if (PhoneOffer.WHATSAPP.equals(awaiting) || PhoneOffer.TELEGRAM.equals(awaiting)) finishPermission();
+        else ui.refreshSources();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request==1) finishPermission();
+        if (request==2) completeBluetooth();
+        if (request==3) findNearby();
+    }
+
+    private boolean forget() {
         String old = prefs.getString("alias", null);
-        if (prefs.edit().clear().commit()) removeKey(old);
+        if (!prefs.edit().clear().commit()) return false;
+        PhoneOffer.cancelAll();
+        BluetoothMac.clear();
+        removeKey(old);
+        return true;
     }
 
     private void removeKey(String alias) {
@@ -143,113 +492,118 @@ public final class ShareActivity extends Activity {
         store.setEntry(alias, new KeyStore.SecretKeyEntry(key),
             new KeyProtection.Builder(KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
-        if (!prefs.edit().putString("alias",alias).putString("host",host).putString("ip",fallback).commit()) {
+        if (!prefs.edit().clear().putString("alias",alias).putString("host",host).putString("ip",fallback)
+                .putBoolean(MacRoute.USB_ENABLED,usb).putBoolean(BluetoothMac.ENABLED,nearbySetup!=null).commit()) {
             removeKey(alias);
             throw new IOException();
         }
+        PhoneOffer.cancelAll();
+        BluetoothMac.clear();
         removeKey(old);
     }
 
-    private void submit() {
-        if (active) return;
+    private void submit() { submit(null); }
+
+    private void submit(MacConnection.Route only) {
+        if (active || (!pairing && !sameMac())) return;
         active = true;
-        page(pairing ? "Check your Mac" : "Connecting…", pairing ?
-            "Confirm only if this text matches the one in Codes." : "Keep both devices on the same Wi-Fi.");
-        if (pairing) text(fingerprint, 32, true);
-        link("Cancel", this::finish);
+        final boolean testing = home;
+        getWindow().getDecorView().removeCallbacks(clearTest);
+        if (testing) ui.connection(ShareUi.Connection.CHECKING);
+        else {
+            ui.begin(false,null);
+            if (pairing) {
+                ui.symbol(R.drawable.shield,false);
+                ui.title("Check your Mac","Compare these characters with Codes on " + macName() + ". Confirm on your Mac only if they match.");
+                ui.token(fingerprint);
+            } else {
+                ui.symbol(R.drawable.share,false);
+                ui.title("Sending code",macName());
+                ui.waiting();
+            }
+            ui.actions(null,null,"Cancel",this::finish);
+        }
         new Thread(() -> {
             try {
-                exchange();
-                if (pairing) save();
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    page(pairing ? "Connected" : code == null ? "Connection works" : "Sent to your Mac",
-                        pairing ? "Unplug the cable and turn off USB debugging. Select digits and share to Codes Share over Wi-Fi." :
-                        code == null ? "This Mac is ready to receive a code." : "Use your Codes shortcut or click Copy on the Mac, then paste with ⌘V.");
-                    button("Done", this::finish);
-                });
+                MacConnection.Route route = exchange(only);
+                if (pairing && !isFinishing() && !isDestroyed()) save();
+                runOnUiThread(() -> complete(testing,route,only));
             } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    active = false;
-                    page("Couldn’t connect", "Check that Codes is open on the same Wi-Fi and sharing is on. If setup expired, start again on your Mac.");
-                    button("Try again", this::startPage);
-                    link("Cancel", this::finish);
-                });
+                runOnUiThread(() -> complete(testing,null,only));
             }
-        }).start();
+        },"Codes connection").start();
     }
 
-    private void exchange() throws Exception {
-        Socket s = null;
-        for (String addr : new String[]{host, fallback}) {
+    private void complete(boolean testing, MacConnection.Route route, MacConnection.Route only) {
+        boolean success = route!=null;
+        boolean byCable = route==MacConnection.Route.USB;
+        if (isFinishing() || isDestroyed()) return;
+        active = false;
+        if (testing) {
+            if (!home || !sameMac()) return;
+            if (success) ui.connection(byCable ? ShareUi.Connection.USB :
+                route==MacConnection.Route.INTERNET ? ShareUi.Connection.INTERNET :
+                route==MacConnection.Route.BLUETOOTH ? ShareUi.Connection.BLUETOOTH : ShareUi.Connection.OK);
+            else ui.failed(only,() -> submit(only));
+            if (success) getWindow().getDecorView().postDelayed(clearTest,10000);
+            return;
+        }
+        ui.begin(false,null);
+        if (!success) {
+            if (nearbySetup!=null) { pairing=false; nearbyMissing(); return; }
+            ui.symbol(R.drawable.wifi,true);
+            ui.title("Couldn’t connect",!pairing ?
+                "Check that your Mac is awake and receiving. Open Connections in Codes Share to test Bluetooth or Wi-Fi." :
+                usb ? "Check your cable and keep Codes open. If you unplugged your phone, restart USB setup on your Mac." :
+                "Keep Pair over Wi-Fi open on your Mac. If this network blocks nearby devices, choose Pair over Bluetooth on both devices.");
+            if (pairing && usb) ui.actions("Done",this::finish,null,null);
+            else ui.actions("Try again",pairing ? this::findMac : this::submit,"Cancel",this::back);
+        } else if (pairing) {
+            ui.symbol(R.drawable.check,false);
+            ui.title("Connected",(byCable ? "To unplug on campus Wi-Fi, enable Bluetooth on both devices under Android on your Mac and Connections here. " :
+                    wireless ? "" : "Unplug the cable and turn off USB debugging. ") +
+                    "Choose which codes to offer to " + macName() + ". All sources are off until you enable them.");
+            pairing = wireless = false;
+            nearbySetup = null;
+            discovery = null;
+            pairedAlias = prefs.getString("alias",null);
+            ui.actions("Choose sources",this::startPage,"Done",this::finish);
+        } else {
+            ui.symbol(R.drawable.check,false);
+            ui.title("Sent to your Mac","Use your Codes shortcut and choose Shared code, or click Copy on your Mac.");
+            ui.actions("Done",this::finish,null,null);
+        }
+    }
+
+    private MacConnection.Route exchange(MacConnection.Route only) throws Exception {
+        MacConnection.Dial dial=new MacConnection.Dial();
+        connection=dial;
+        try (MacConnection.Dial ignored=dial) {
             if (isFinishing() || isDestroyed()) throw new IOException();
-            try {
-                s = new Socket();
-                connection = s;
-                s.connect(new InetSocketAddress(addr, 47853), 2400);
-                break;
-            } catch (IOException e) { if (s != null) s.close(); s = null; }
-        }
-        if (s == null) throw new IOException();
-        try (Socket socket = s) {
-            s.setSoTimeout(5000);
-            DataInputStream in = new DataInputStream(s.getInputStream());
-            byte[] challenge = new byte[32];
-            in.readFully(challenge);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key);
-            cipher.updateAAD(challenge);
-            byte[] sealed = cipher.doFinal(bytes(pairing ? "pair" : code == null ? "test" : code));
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
-            data.write(cipher.getIV());
-            data.write(sealed);
-            String frame = (pairing ? encode(publicKey) : "-") + " " + encode(data.toByteArray()) + "\n";
-            s.getOutputStream().write(bytes(frame));
-            s.setSoTimeout(pairing ? 65000 : 6000);
-            byte[] iv = new byte[12], ack = new byte[18];
-            in.readFully(iv);
-            in.readFully(ack);
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-            cipher.updateAAD(challenge);
-            if (!Arrays.equals(bytes("OK"), cipher.doFinal(ack))) throw new IOException();
-        }
+            MacConnection s=nearbySetup!=null && pairing ? dial.setup(nearbySetup) :
+                dial.open(this,prefs,key,pairedAlias,host,fallback,usb,pairing,
+                pairing && usb ? MacConnection.Route.USB : only);
+            if (isFinishing() || isDestroyed() || (!pairing && !pairedAlias.equals(prefs.getString("alias",null))))
+                throw new IOException();
+            PhoneOffer.send(s,key,s.challenge,pairing ? encode(publicKey) : "-",pairing ? "pair" :
+                code == null ? "test" : CodeText.numeric(code) ? code : "share " + code);
+            s.expires(pairing ? (s.route==MacConnection.Route.WIFI ? 65000 : 130000) : 6000);
+            PhoneOffer.expect(s.in,key,s.challenge,"OK");
+            if (s.ip!=null) {
+                fallback=s.ip;
+                if (!pairing && pairedAlias.equals(prefs.getString("alias",null))) prefs.edit().putString("ip",fallback).apply();
+            }
+            return s.route;
+        } finally { connection=null; }
     }
 
     @Override protected void onDestroy() {
-        Socket s = connection;
-        if (s != null) new Thread(() -> { try { s.close(); } catch (IOException ignored) {} }).start();
+        getWindow().getDecorView().removeCallbacks(clearTest);
+        ui.dismiss();
+        cancelNearbyScan();
+        if (discovery != null) discovery.stop();
+        MacConnection.Dial dial = connection;
+        if (dial!=null) new Thread(dial::close,"Cancel connection").start();
         super.onDestroy();
-    }
-    private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
-    private void page(String title, String detail) {
-        body.removeAllViews();
-        text("CODES  /  ANDROID", 13, true).setTextColor(0xff2856bd);
-        text(title, 30, true);
-        text(detail, 17, false);
-    }
-    private TextView text(String title, int size, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(title); t.setTextSize(size); t.setPadding(0,0,0,dp(16));
-        t.setTextColor(bold ? 0xff17203a : 0xff526078);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        body.addView(t);
-        return t;
-    }
-    private void button(String title, Runnable action) {
-        Button b = new Button(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xff2856bd); bg.setCornerRadius(dp(15));
-        b.setBackground(bg); b.setTextColor(Color.WHITE);
-        b.setText(title); b.setTextSize(17); b.setAllCaps(false);
-        b.setFilterTouchesWhenObscured(true);
-        b.setOnClickListener(v -> action.run());
-        body.addView(b, -1, dp(54));
-    }
-    private void link(String title, Runnable action) {
-        Button b = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        b.setText(title); b.setAllCaps(false); b.setTextColor(0xff2856bd);
-        b.setOnClickListener(v -> action.run());
-        body.addView(b, -1, dp(52));
     }
 }

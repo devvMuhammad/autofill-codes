@@ -1,0 +1,13 @@
+<resources>
+    <bool name="light">false</bool>
+    <color name="page">#0D1011</color>
+    <color name="ink">#F3F7F5</color>
+    <color name="body">#ABB6B3</color>
+    <color name="surface">#191E1F</color>
+    <color name="line">#2A3131</color>
+    <color name="active">#80F6C6</color>
+    <color name="tint">#183D33</color>
+    <color name="track">#46504E</color>
+    <color name="danger">#FFA7A0</color>
+    <color name="dangerSurface">#452322</color>
+</resources>

@@ -50,11 +50,8 @@ final class Email: ObservableObject {
         }
     }
 
-    func reconnect() {
-        for account in accounts {
-            stop(account.address)
-            start(account)
-        }
+    func pause() {
+        for account in accounts { stop(account.address) }
     }
 
     private func stop(_ address: String) {
@@ -66,6 +63,19 @@ final class Email: ObservableObject {
 
     func startAll() {
         for account in accounts { start(account) }
+    }
+
+    /// Gmail's selected mailbox can lag behind the inbox. Only refresh it
+    /// during a pending shortcut, using the existing authenticated connection.
+    @discardableResult
+    func setLookupActive(_ active: Bool) -> Bool {
+        var available = false
+        for (address, watcher) in watchers where watcher.account.host == "imap.gmail.com" {
+            guard !active || status[address] != "Reconnect" else { continue }
+            watcher.setLookupActive(active)
+            available = true
+        }
+        return available
     }
 
     /// Checks the login first, so the settings screen can say right away if
@@ -92,6 +102,8 @@ final class Email: ObservableObject {
         stop(address)
         accounts.removeAll { $0.address == address }
         status[address] = nil
+        CodeStore.shared.remove(source: "Email", recipient: address)
+        Grabber.shared.sourcesChanged()
         save()
     }
 
@@ -118,17 +130,15 @@ final class Email: ObservableObject {
                     guard Email.shared.sessions[address] == session else { return }
                     Log.write("mail \(text)")
                     Email.shared.status[address] = text
+                    Grabber.shared.sourcesChanged()
                 }
             },
-            onMessage: { subject, fromName, fromAddress, body in
-                guard let code = Otp.codeOf(title: subject, text: body) else { return }
-                let from = Otp.emailSender(subject: subject, fromName: fromName, fromAddress: fromAddress)
+            onMessage: { items in
                 DispatchQueue.main.async {
                     guard Email.shared.sessions[address] == session else { return }
-                    if CodeStore.shared.add(code: code, from: from, via: "Email"),
-                       let found = CodeStore.shared.recent.first {
-                        Email.shared.onCode?(found)
-                    }
+                    if let newest = CodeStore.shared.insertBatch(items) {
+                        Email.shared.onCode?(newest)
+                    } else { Grabber.shared.sourcesChanged() }
                 }
             })
         watchers[account.address] = watcher
@@ -136,19 +146,21 @@ final class Email: ObservableObject {
     }
 }
 
-/// A tiny IMAP client on a background thread: log in, select INBOX, and every
-/// few seconds ask for anything newer than the last message we saw. Polling
-/// rather than IDLE keeps it simple and works on every server.
+/// One sleeping worker per connected account. Prefer IMAP IDLE and fall back
+/// to a single UID search per interval when the server does not support it.
 final class IMAPWatcher {
-    typealias MessageHandler = (_ subject: String, _ fromName: String, _ fromAddress: String, _ body: String) -> Void
+    typealias MessageHandler = ([InboxItem]) -> Void
 
     let account: EmailAccount
     private let password: String
     private let onStatus: (String) -> Void
     private let onMessage: MessageHandler
-    private let cancellation = DispatchSemaphore(value: 0)
     private var stopped: Bool { Thread.current.isCancelled }
     private var thread: Thread?
+    private let lock = NSLock()
+    private var active: IMAPConnection?
+    private var lookingUp = false
+    private var wake: DispatchSemaphore?
 
     init(account: EmailAccount, password: String, onStatus: @escaping (String) -> Void, onMessage: @escaping MessageHandler) {
         self.account = account
@@ -157,14 +169,39 @@ final class IMAPWatcher {
         self.onMessage = onMessage
     }
 
-    func start() {
-        let t = Thread { [weak self] in self?.run() }
+    func start(connect: @escaping (String) -> IMAPConnection? = { IMAPConnection(host: $0) }) {
+        let t = Thread { [weak self] in self?.run(connect: connect) }
         t.name = "Codes IMAP"
         thread = t
         t.start()
     }
 
-    func stop() { thread?.cancel(); cancellation.signal() }
+    func stop() {
+        thread?.cancel()
+        lock.lock()
+        wake?.signal()
+        active?.close()
+        lock.unlock()
+    }
+
+    func setLookupActive(_ value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard lookingUp != value else { return }
+        lookingUp = value
+        wake?.signal()
+    }
+
+    /// Register the wait and sample demand under one lock. A shortcut that
+    /// arrives during a network command must also prevent the following sleep.
+    private func nextWait() -> (lookup: Bool, signal: DispatchSemaphore) {
+        lock.lock()
+        defer { lock.unlock() }
+        let signal = DispatchSemaphore(value: 0)
+        wake = signal
+        if stopped { signal.signal() }
+        return (lookingUp, signal)
+    }
 
     static func testLogin(account: EmailAccount, password: String) -> String? {
         guard let conn = IMAPConnection(host: account.host) else { return "Couldn't reach \(account.host)." }
@@ -181,48 +218,90 @@ final class IMAPWatcher {
         }
     }
 
-    private func run() {
+    private func run(connect: (String) -> IMAPConnection?) {
+        let started = Date()
         var backoff: TimeInterval = 5
         var cursor: Int?
+        var openingBoundary: Int?
         while !stopped {
-            if let conn = IMAPConnection(host: account.host) {
+            if let conn = connect(account.host) {
+                lock.lock()
+                active = conn
+                lock.unlock()
+                defer {
+                    conn.close()
+                    lock.lock()
+                    active = nil
+                    lock.unlock()
+                }
+                if stopped { break }
                 do {
                     try conn.login(account.address, password)
+                    var idle = try conn.supportsIdle()
                     let latest = try conn.selectInbox()
+                    if cursor == nil { openingBoundary = latest }
                     var next = min(cursor ?? latest, latest)
                     cursor = next
                     onStatus("Watching")
                     backoff = 5
                     while !stopped {
-                        if cancellation.wait(timeout: .now() + 4) == .success { break }
-                        try conn.noop()
-                        let uids = try conn.uidsFrom(next)
-                        for uid in uids {
+                        let wait = nextWait()
+                        let start = ProcessInfo.processInfo.systemUptime
+                        let revision = conn.revision
+                        var uids = try wait.lookup ? conn.refreshUIDs(from: next) : conn.uidsFrom(next)
+                        // The first EXAMINE counts deliveries during login as
+                        // existing mail. Check that gap once, on explicit demand.
+                        if wait.lookup, uids.isEmpty, let boundary = openingBoundary {
+                            if Date().timeIntervalSince(started) < CodeStore.freshness {
+                                uids = try conn.arrivalsDuringLogin(before: boundary, since: started)
+                            }
+                            openingBoundary = nil
+                        }
+                        // A single PEEK for the batch. Publish it atomically so a
+                        // resend never triggers a fill with the superseded code.
+                        if let last = uids.last {
+                            let messages = try conn.fetch(uids: Array(uids.suffix(32)))
                             guard !stopped else { break }
-                            let message = try conn.fetch(uid: uid)
-                            next = max(next, uid + 1)
-                            cursor = next
-                            guard let raw = message else { continue }
-                            let msg = Mime.parse(raw)
-                            // Only fresh mail: an old code is no use, and a
-                            // restart shouldn't replay yesterday's codes.
-                            if let date = msg.date, date < Date().addingTimeInterval(-CodeStore.lifetime) { continue }
-                            onMessage(msg.subject, msg.fromName, msg.fromAddress, msg.body)
+                            let received = Date()
+                            let items = messages.reversed().compactMap { data -> InboxItem? in
+                                autoreleasepool {
+                                    InboxItem(mail: Mime.parse(data), source: "Email", account: account.address, now: received)
+                                }
+                            }
+                            if !items.isEmpty {
+                                let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                                Log.write("mail \(wait.lookup ? "refresh" : "watch") • fetched and parsed in \(ms) ms")
+                                onMessage(items)
+                            }
+                            // UIDNEXT can move before the body is available.
+                            // Keep the cursor for the next check on an empty PEEK.
+                            if !messages.isEmpty {
+                                next = max(next, last + 1)
+                                cursor = next
+                            }
+                        }
+                        if stopped { break }
+                        // A new arrival can be announced during SEARCH or FETCH.
+                        // It need not be announced again by the next IDLE.
+                        if conn.revision != revision || wait.signal.wait(timeout: .now()) == .success { continue }
+                        if wait.lookup || !idle {
+                            _ = wait.signal.wait(timeout: .now() + (wait.lookup ? 0.35 : 3))
+                        } else {
+                            idle = try conn.idle(wake: wait.signal)
                         }
                     }
                 } catch IMAPConnection.Failure.rejected {
                     onStatus("Reconnect")
-                    conn.close()
                     return
                 } catch {
                     onStatus("Reconnecting…")
                 }
-                conn.close()
             } else {
                 onStatus("Offline, retrying…")
             }
             if stopped { break }
-            if cancellation.wait(timeout: .now() + backoff) == .success { break }
+            let wait = nextWait()
+            _ = wait.signal.wait(timeout: .now() + (wait.lookup ? 1 : backoff))
             backoff = min(backoff * 2, 120)
         }
     }
@@ -230,20 +309,40 @@ final class IMAPWatcher {
 
 /// A blocking IMAP-over-TLS connection.
 final class IMAPConnection {
-    enum Failure: Error { case closed, rejected, protocolError(String) }
+    enum Failure: Error { case closed, rejected, timedOut, protocolError(String) }
 
-    private let connection: NWConnection
+    /// The production initializer always uses TLS. The test transport feeds
+    /// fragmented, synthetic responses into the same wire reader.
+    struct Transport {
+        let send: (Data, @escaping (Bool) -> Void) -> Void
+        let receive: (@escaping (Data?) -> Void) -> Void
+        let close: () -> Void
+    }
+
+    private let transport: Transport
+    private var pendingRead: OperationResult?
     private var buffer = [UInt8]()
     private var tagNumber = 0
+    private var messageCount: Int?
+    private(set) var revision: UInt = 0
 
-    init?(host: String, port: UInt16 = 993) {
+    convenience init?(host: String, port: UInt16 = 993) {
         guard let port = NWEndpoint.Port(rawValue: port) else { return nil }
-        connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tls)
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tls)
         connection.start(queue: DispatchQueue.global(qos: .utility))
+        self.init(transport: Transport(send: { data, done in
+            connection.send(content: data, completion: .contentProcessed { error in done(error == nil) })
+        }, receive: { done in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, _, _ in done(data) }
+        }, close: { connection.cancel() }))
+    }
+
+    init?(transport: Transport) {
+        self.transport = transport
         guard let greeting = try? readLine(), greeting.hasPrefix("* OK") else { close(); return nil }
     }
 
-    func close() { connection.cancel() }
+    func close() { transport.close() }
 
     func login(_ user: String, _ password: String) throws {
         let (_, ok) = try command("LOGIN \(quote(user)) \(quote(password))")
@@ -252,8 +351,8 @@ final class IMAPConnection {
 
     /// Returns UIDNEXT: the UID the next message will get.
     func selectInbox() throws -> Int {
-        let (lines, ok) = try command("SELECT INBOX")
-        guard ok else { throw Failure.protocolError("SELECT") }
+        let (lines, ok) = try command("EXAMINE INBOX")
+        guard ok else { throw Failure.protocolError("EXAMINE") }
         for line in lines {
             if let r = line.range(of: #"UIDNEXT (\d+)"#, options: .regularExpression) {
                 return Int(line[r].dropFirst(8)) ?? 1
@@ -263,8 +362,71 @@ final class IMAPConnection {
         return (try uidsFrom(1).max() ?? 0) + 1
     }
 
-    func noop() throws {
-        guard try command("NOOP").ok else { throw Failure.closed }
+    func supportsIdle() throws -> Bool {
+        let info = try command("CAPABILITY")
+        return info.ok && info.lines.contains { line in
+            line.uppercased().split(separator: " ").contains("IDLE")
+        }
+    }
+
+    /// RFC 2177. Do not send DONE until the continuation arrives. A server may
+    /// send EXISTS even before "+", or keepalives while we wait. A timeout uses
+    /// the outstanding receive for the tagged completion, never a competing read.
+    func idle(renewAfter seconds: TimeInterval = 20 * 60, wake: DispatchSemaphore? = nil) throws -> Bool {
+        let tag = nextTag()
+        try send("\(tag) IDLE")
+        let initial = revision
+        while true {
+            let line = try readLine()
+            if line.hasPrefix("+") { break }
+            if line.hasPrefix(tag + " ") { return false }
+        }
+        let deadline = DispatchTime.now() + seconds
+        while revision == initial {
+            do {
+                let line = try readLine(until: deadline, wake: wake)
+                if line.hasPrefix(tag + " ") { return false }
+                if DispatchTime.now() >= deadline { break }
+            } catch Failure.timedOut { break }
+        }
+        try send("DONE")
+        while true {
+            let line = try readLine()
+            if line.hasPrefix(tag + " ") { return line.dropFirst(tag.count + 1).hasPrefix("OK") }
+        }
+    }
+
+    /// Reopen read-only to get a fresh UIDNEXT even when IDLE and SEARCH
+    /// still see an older snapshot. A small range can go straight to PEEK.
+    /// Missing UIDs are ignored by IMAP. Bound large gaps via the usual search.
+    func refreshUIDs(from next: Int) throws -> [Int] {
+        let latest = try selectInbox()
+        guard latest > next else { return [] }
+        if latest - next <= 32 { return Array(next..<latest) }
+        return try uidsFrom(next)
+    }
+
+    /// Ask for receipt times only. Never fetch pre-session bodies to fill the
+    /// gap between starting the watcher and learning the first UIDNEXT.
+    func arrivalsDuringLogin(before boundary: Int, since start: Date) throws -> [Int] {
+        guard boundary > 1 else { return [] }
+        let window = max(1, boundary - 8)..<boundary
+        let (lines, ok) = try command("UID FETCH \(window.lowerBound):\(boundary - 1) (UID INTERNALDATE)")
+        guard ok else { return [] }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "d-MMM-yyyy HH:mm:ss Z"
+        // INTERNALDATE has whole-second precision.
+        let cutoff = floor(start.timeIntervalSince1970)
+        return lines.compactMap { line -> Int? in
+            guard let id = line.range(of: #"\bUID \d+\b"#, options: [.regularExpression, .caseInsensitive]),
+                  let uid = Int(line[id].dropFirst(4)), window.contains(uid),
+                  let field = line.range(of: "INTERNALDATE \"", options: .caseInsensitive),
+                  let end = line[field.upperBound...].firstIndex(of: "\""),
+                  let received = format.date(from: line[field.upperBound..<end].trimmingCharacters(in: .whitespaces)),
+                  received.timeIntervalSince1970 >= cutoff else { return nil }
+            return uid
+        }.sorted()
     }
 
     func uidsFrom(_ next: Int) throws -> [Int] {
@@ -275,14 +437,18 @@ final class IMAPConnection {
             out += line.dropFirst(8).split(separator: " ").compactMap { Int($0) }
         }
         // "n:*" always matches the newest message, even when it's older than n.
-        return out.filter { $0 >= next }.sorted()
+        return out.filter { $0 >= next && $0 <= 4294967295 }.sorted()
     }
 
     /// The first 256 KB of the message, which is plenty for a code.
-    func fetch(uid: Int) throws -> Data? {
+    func fetch(uids: [Int]) throws -> [Data] {
+        guard (1...32).contains(uids.count), uids.allSatisfy({ (1...4294967295).contains($0) }) else {
+            throw Failure.protocolError("UID")
+        }
         let tag = nextTag()
-        try send("\(tag) UID FETCH \(uid) (BODY.PEEK[]<0.262144>)")
-        var body: Data?
+        let sequence = uids.map(String.init).joined(separator: ",")
+        try send("\(tag) UID FETCH \(sequence) (BODY.PEEK[]<0.262144>)")
+        var bodies = [Data]()
         while true {
             let line = try readLine()
             if line.hasPrefix(tag + " ") {
@@ -291,10 +457,11 @@ final class IMAPConnection {
             }
             if line.hasSuffix("}"), let open = line.lastIndex(of: "{"),
                let size = Int(line[line.index(after: open)..<line.index(before: line.endIndex)]) {
-                body = Data(try readBytes(size))
+                guard bodies.count < uids.count, size <= 262144 else { throw Failure.closed }
+                bodies.append(Data(try readBytes(size)))
             }
         }
-        return body
+        return bodies
     }
 
     // MARK: - Wire
@@ -323,15 +490,14 @@ final class IMAPConnection {
                let size = Int(line[line.index(after: open)..<line.index(before: line.endIndex)]) {
                 _ = try readBytes(size)
             }
+            guard lines.count < 4096 else { throw Failure.closed }
             lines.append(line)
         }
     }
 
     private func send(_ line: String) throws {
         let op = OperationResult()
-        connection.send(content: Data((line + "\r\n").utf8), completion: .contentProcessed { error in
-            op.finish(error == nil ? Data() : nil)
-        })
+        transport.send(Data((line + "\r\n").utf8)) { ok in op.finish(ok ? Data() : nil) }
         _ = try op.wait()
     }
 
@@ -339,31 +505,57 @@ final class IMAPConnection {
         private let semaphore = DispatchSemaphore(value: 0)
         private var value: Data?
         func finish(_ bytes: Data?) { value = bytes; semaphore.signal() }
-        func wait() throws -> Data {
-            guard semaphore.wait(timeout: .now() + 15) == .success, let value else { throw Failure.closed }
+        func wait(until deadline: DispatchTime = .now() + 15) throws -> Data {
+            guard semaphore.wait(timeout: deadline) == .success else { throw Failure.timedOut }
+            guard let value else { throw Failure.closed }
             return value
         }
     }
 
-    private func fill() throws {
-        let op = OperationResult()
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, _, _ in
-            op.finish(data)
+    private func fill(until deadline: DispatchTime = .now() + 15, wake: DispatchSemaphore? = nil) throws {
+        let op: OperationResult
+        if let pendingRead { op = pendingRead }
+        else {
+            op = OperationResult()
+            pendingRead = op
+            transport.receive {
+                op.finish($0)
+                wake?.signal()
+            }
         }
-        let bytes = try op.wait()
+        // Only the wait after IDLE's "+" is interruptible. If the shortcut
+        // wins, leave the receive pending for DONE's reply, just like renewal.
+        // Each IDLE gets a new semaphore so late signals cannot end the next one.
+        if let wake { _ = wake.wait(timeout: deadline) }
+        let bytes = try op.wait(until: wake == nil ? deadline : .now())
+        pendingRead = nil
         guard !bytes.isEmpty, buffer.count < 1024 * 1024 else { throw Failure.closed }
         buffer.append(contentsOf: bytes)
     }
 
-    private func readLine() throws -> String {
+    private func readLine(until deadline: DispatchTime = .now() + 15, wake: DispatchSemaphore? = nil) throws -> String {
         while true {
             if let i = buffer.firstIndex(of: 10) {
-                var line = Array(buffer[0..<i])
+                let end = i > 0 && buffer[i - 1] == 13 ? i - 1 : i
+                let line = String(decoding: buffer[..<end], as: UTF8.self)
                 buffer.removeFirst(i + 1)
-                if line.last == 13 { line.removeLast() }
-                return String(decoding: line, as: UTF8.self)
+                if line.hasPrefix("* BYE") { throw Failure.closed }
+                if line.hasPrefix("* "), line.utf8.count < 50 {
+                    let parts = line.split(separator: " ")
+                    if parts.count == 3, let number = Int(parts[1]), number >= 0 {
+                        switch parts[2].uppercased() {
+                        case "EXISTS":
+                            if number != messageCount { revision &+= 1 }
+                            messageCount = number
+                        case "EXPUNGE":
+                            messageCount = messageCount.map { max(0, $0 - 1) }
+                        default: break
+                        }
+                    }
+                }
+                return line
             }
-            try fill()
+            try fill(until: deadline, wake: wake)
         }
     }
 
@@ -381,6 +573,8 @@ enum Mime {
     struct Message {
         var subject = "", fromName = "", fromAddress = "", body = ""
         var date: Date?
+        var recipient = ""
+        var actions: [(MailAction.Kind, URL)] = []
     }
 
     static func parse(_ data: Data) -> Message {
@@ -397,6 +591,11 @@ enum Mime {
         } else {
             msg.fromAddress = from.trimmingCharacters(in: .whitespaces)
         }
+        for key in ["delivered-to", "to"] {
+            guard var address = headers[key]?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+            if let open = address.lastIndex(of: "<"), address.last == ">" { address = String(address[address.index(after: open)...].dropLast()) }
+            if !MailAction.domain(address).isEmpty { msg.recipient = address.lowercased(); break }
+        }
         if let d = headers["date"] {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -411,7 +610,8 @@ enum Mime {
         let text = plain.joined(separator: "\n")
         let htmlText = html.map(stripHTML).joined(separator: "\n")
         // Plain text is the cleanest; HTML catches codes only shown there.
-        msg.body = text.isEmpty ? htmlText : text + "\n" + htmlText
+        msg.actions = MailAction.extract(subject: msg.subject, plain: text, html: html)
+        msg.body = MailAction.withoutURLs(text.isEmpty ? htmlText : text + "\n" + htmlText)
         return msg
     }
 
@@ -447,12 +647,14 @@ enum Mime {
     }
 
     private static func collect(headers: [String: String], body: String, plain: inout [String], html: inout [String], depth: Int = 0) {
+        guard !(headers["content-disposition"]?.lowercased().hasPrefix("attachment") ?? false),
+              plain.count + html.count < 24 else { return }
         let type = (headers["content-type"] ?? "text/plain").lowercased()
         if type.hasPrefix("multipart/"), depth < 6, let boundary = param("boundary", in: headers["content-type"] ?? "") {
             let parts = body.components(separatedBy: "--" + boundary)
-            for part in parts.dropFirst() {
+            for part in parts.dropFirst().prefix(32) {
                 if part.hasPrefix("--") { break }
-                let (h, b) = split(part.hasPrefix("\r\n") ? String(part.dropFirst(2)) : part.hasPrefix("\n") ? String(part.dropFirst()) : part)
+                let (h, b) = split(part.hasPrefix("\r\n") ? String(part.dropFirst()) : part.hasPrefix("\n") ? String(part.dropFirst()) : part)
                 collect(headers: h, body: b, plain: &plain, html: &html, depth: depth + 1)
             }
             return

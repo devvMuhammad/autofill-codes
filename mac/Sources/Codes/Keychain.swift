@@ -71,8 +71,12 @@ enum Keychain {
     }
 
     static func set(_ key: String, _ value: String) -> Bool {
+        set([key:value])
+    }
+
+    static func set(_ changes: [String:String]) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return cache.save([key:value]) { data, isNew in
+        return cache.save(changes) { data, isNew in
             var query = base
             query[kSecUseAuthenticationContext as String] = silent
             if isNew {

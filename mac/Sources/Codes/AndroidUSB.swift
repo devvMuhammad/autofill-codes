@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SystemConfiguration
 
 struct AndroidUSB {
@@ -13,8 +14,12 @@ struct AndroidUSB {
 
     var adb = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/adb").path
     var apk = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/CodesShare.apk").path
+    var available: Bool {
+        FileManager.default.isExecutableFile(atPath: adb) && FileManager.default.fileExists(atPath: apk)
+    }
     // Integration tests explicitly target their own emulator transport.
     var testEmulator: String?
+    var macPort: UInt16 = 47853
 
     static func parse(_ output: String, emulator: String? = nil) -> Phase {
         let rows = output.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
@@ -33,9 +38,7 @@ struct AndroidUSB {
     }
 
     func scan() async -> Phase {
-        guard FileManager.default.isExecutableFile(atPath: adb), FileManager.default.fileExists(atPath: apk) else {
-            return .error("This build is missing Android setup tools.")
-        }
+        guard available else { return .error("Install Codes Share on your phone and pair over Wi-Fi.") }
         guard let output = await run(["devices","-l"]) else { return .error("USB detection couldn’t start. Reconnect and retry.") }
         return Self.parse(output, emulator: testEmulator)
     }
@@ -46,25 +49,74 @@ struct AndroidUSB {
         guard let sdk = await run(target + ["shell","getprop","ro.build.version.sdk"]),
               let version = Int(sdk.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "Unlock your phone and reconnect it." }
         guard version >= 31 else { return "Codes Share needs Android 12 or later." }
-        guard !Task.isCancelled, let output = await run(target + ["install","-r",apk], timeout: 75),
+        // A retry should not reinstall the same app, kill its activity, or
+        // require another Android install prompt. Check the exact APK bytes.
+        let digest = #"p=$(pm path --user current app.codes.share | sed -n 's/^package://p' | head -1); [ -n "$p" ] && sha256sum "$p" | cut -d' ' -f1"#
+        if let installed = await run(target + ["shell",digest], timeout: 4),
+           let local = try? Data(contentsOf: URL(fileURLWithPath: apk), options: .mappedIfSafe),
+           Self.matchesAPK(local, digest: installed) { return nil }
+        guard !Task.isCancelled, let output = await run(target + ["install","--no-incremental","-r",apk], timeout: 75),
               output.contains("Success") else { return "Install didn’t finish. Unlock the phone and check for an install prompt." }
         return nil
     }
 
+    static func matchesAPK(_ apk: Data, digest: String) -> Bool {
+        !apk.isEmpty && digest.trimmingCharacters(in: .whitespacesAndNewlines) ==
+            SHA256.hash(data: apk).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // The mapping belongs to this physical ADB transport and disappears on
+    // unplug. Never replace a different mapping or remove someone else's port.
+    private static let socket = "tcp:47853"
+    static func hasRoute(_ list: String, macPort: UInt16 = 47853) -> Bool {
+        list.split(whereSeparator: \.isNewline).contains { line in
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            return parts.count == 3 && parts[1] == socket && parts[2] == "tcp:\(macPort)"
+        }
+    }
+
+    func attach(_ device: Device) async -> Bool {
+        guard await scan() == .found(device), !Task.isCancelled else { return false }
+        let target = ["-t",device.id,"reverse"]
+        if let list = await run(target + ["--list"]), Self.hasRoute(list, macPort: macPort) { return true }
+        guard !Task.isCancelled,
+              await run(target + ["--no-rebind",Self.socket,"tcp:\(macPort)"]) != nil else { return false }
+        return true
+    }
+
+    func detach(_ device: Device) async {
+        let target = ["-t",device.id,"reverse"]
+        guard let list = await run(target + ["--list"]), Self.hasRoute(list, macPort: macPort) else { return }
+        _ = await run(target + ["--remove",Self.socket])
+    }
+
     func open(_ device: Device, _ pub: Data) async -> String? {
-        let mac = pub.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        guard let host = SCDynamicStoreCopyLocalHostName(nil) as String?,
-              host.range(of: "^[a-zA-Z0-9-]{1,63}$", options: .regularExpression) != nil else {
+        let mac = Self.publicText(pub)
+        // The isolated USB fixture must never race a connection to a real
+        // installation on the host's default port.
+        guard let host = testEmulator == nil ? Self.hostname : "Codes-USB-Fixture" else {
             return "Check the local hostname in Mac Sharing settings."
         }
-        let ip = testEmulator == nil ? Self.localIP() : "10.0.2.2"
-        let args = ["-t",device.id,"shell","am","start","-W","-n","app.codes.share/.UsbSetup",
-                    "-a","app.codes.share.PAIR","--es","host",host + ".local","--es","ip",ip,"--es","mac",mac]
+        let ip = testEmulator == nil ? Self.localIP() : "127.0.0.1"
+        // A retry must get the fresh temporary key even if setup is already open.
+        let args = ["-t",device.id,"shell","am","start","-W","-f","0x10008000","-n","app.codes.share/.UsbSetup",
+                    "-a","app.codes.share.PAIR","--es","host",host + ".local","--es","ip",ip,"--es","mac",mac,
+                    "--ez","usb","true"]
         guard let result = await run(args, timeout: 15), result.contains("Status: ok") else {
             return "Can’t open Codes Share. Unlock your phone and try again."
         }
         return nil
+    }
+
+    static var hostname: String? {
+        guard let host = SCDynamicStoreCopyLocalHostName(nil) as String?,
+              host.range(of: "^[a-zA-Z0-9-]{1,63}$", options: .regularExpression) != nil else { return nil }
+        return host
+    }
+
+    static func publicText(_ pub: Data) -> String {
+        pub.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
     private static func localIP() -> String {

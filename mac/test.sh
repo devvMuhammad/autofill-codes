@@ -7,5 +7,11 @@ files=()
 for file in Sources/Codes/*.swift; do
     if [[ "$file" != */main.swift ]]; then files+=("$file"); fi
 done
-swiftc -swift-version 5 "${files[@]}" Tests/main.swift -o .build/Tests
-.build/Tests "$@"
+if [[ "${1:-}" == "--benchmark" ]]; then
+    swiftc -swift-version 5 -O -whole-module-optimization "${files[@]}" Tests/*.swift -o .build/Bench
+    .build/Bench "$@"
+else
+    # Parse this small suite once, keeping debug checks for the UI fixtures.
+    swiftc -swift-version 5 -whole-module-optimization -Onone "${files[@]}" Tests/*.swift -o .build/Tests
+    .build/Tests "$@"
+fi
