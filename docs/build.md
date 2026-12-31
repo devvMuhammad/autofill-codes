@@ -24,7 +24,16 @@ Run `./mac/make-app.sh --beta` from the repository root with the signing identit
 
 The beta supports Bluetooth and Wi-Fi pairing and optional internet fallback. USB tooling stays on the build Mac. The script extracts both ZIPs, verifies the Mac signatures, compares the bundled APK with the signed original and writes a SHA-256 checksum for the combined archive. No account data, app preferences or private keys are packaged.
 
-This script does not notarize or publish the app. A development signature may cause a warning or block on other Macs. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+The build script stops after local signing and packaging. Gatekeeper may block development builds on other Macs. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+### Signing the public beta
+
+The [0.8.3 beta 2 release](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.2) uses the same Mac executables as beta 1, re-signed for distribution. The Android APK is unchanged. For a public build, use the universal Mac package and keep the personal installation separate.
+
+1. Enable the hardened runtime on both `CodesTransport` and `Codes`. Sign the helper first. The app needs the Apple Events entitlement for browser matching and Mail, and the camera entitlement for QR scanning.
+2. Use Xcode’s **Developer ID** distribution method to sign with secure timestamps and submit the Mac app to [Apple’s notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). With a signed-in developer account, Xcode can use [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
+3. After acceptance, export the app with its ticket attached. Include that same app in both ZIP files. Keep the optional APK outside the app bundle.
+4. Extract each ZIP on a Mac and check the app with `codesign --verify --deep --strict --all-architectures Codes.app`, `xcrun stapler validate Codes.app` and `spctl --assess --type execute --verbose=2 Codes.app`. Confirm that Gatekeeper reports **Notarized Developer ID**. Generate the SHA-256 checksums from the final downloads.
 
 ## Install and update
 

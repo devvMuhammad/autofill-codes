@@ -4,9 +4,13 @@ macOS 13 or later  ·  Apple silicon and Intel  ·  Optional Android 12+
 Try it in a minute
 
 1. Move Codes.app into Applications and open it. Look for the key in the
-   menu bar. This beta uses an Apple Development signature and has not
-   been notarized. macOS may block it. Install only a copy you trust.
-   Apple’s guidance is at https://support.apple.com/en-us/102445
+   menu bar. The official Mac download for 0.8.3 beta 2 is signed
+   with Developer ID and notarized by Apple. Local builds can use a
+   different signature. Open only copies you trust.
+
+   Moving from beta 1? Quit Codes first and replace it in Finder.
+   Both builds use 0.8.3, so Install update skips this one. If needed,
+   choose Settings → Unlock and check Accessibility access again.
 
 2. Choose Settings → Try picker. Type vpn, press Return, and look for the
    sample result in Settings. Try the arrow keys, the clock and shield,

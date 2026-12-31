@@ -4,17 +4,18 @@
 </picture>
 
 <p align="center">
-  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/Codes-0.8.3-macOS.zip">Download for Mac</a></strong>
+  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.2/Codes-0.8.3-macOS.zip">Download for Mac</a></strong>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.1/CodesShare-1.8.1.apk">Android companion</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.8.3-beta.2/CodesShare-1.8.1.apk">Android companion</a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.1">Beta notes &amp; checksums</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.2">Beta notes &amp; checksums</a>
 </p>
 
 **Stay on the sign-in page.** Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd> in a verification field. Codes finds a matching code from your inbox, authenticator or paired Android phone. One verified match fills directly. If you have two accounts on the same site, you get a choice right beside the field.
 
-> [!IMPORTANT]
-> **Mac beta 0.8.3** runs on Apple silicon and Intel Macs with macOS 13 or later. This build is signed with Apple Development and hasn’t been notarized. Gatekeeper can block it on first launch. Read [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it, or [build from source](docs/build.md).
+**Mac beta 2 · 0.8.3** runs on Apple silicon and Intel Macs with macOS 13 or later. The Mac app is signed with Developer ID and notarized by Apple.
+
+**Coming from beta 1?** Quit Codes and replace the old app in Finder. Both builds use version 0.8.3, so **Install update** will skip this one. If prompted, use **Settings → Unlock** to reconnect your Keychain and check Accessibility access.
 
 ## Try it without an account
 
