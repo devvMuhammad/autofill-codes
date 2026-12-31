@@ -18,24 +18,24 @@ New enrollments use the built-in Mac WebSocket client and OkHttp on Android. [li
 
 ## Beta packages
 
-Run `./mac/make-app.sh --beta` from the repository root with the signing identity and Android tools described above. Choose the files to send from `mac/build/`.
+Run `./mac/make-app.sh --beta` from the repository root with the signing identity and Android tools described above. The Android download QR uses the tag `v<version>-beta.1` by default. For another tag, export `RELEASE_TAG` before building and keep it set through final packaging.
 
-- **Mac** — `Codes-<version>-macOS.zip` contains the universal Mac app, a setup guide and acknowledgements.
+- **Mac** — `Codes-<version>-macOS.zip` extracts directly to the universal `Codes.app`. The app contains the guide, icon and acknowledgements.
 - **Android** — `CodesShare-<version>.apk` is the optional signed companion. Its version comes from the Android manifest.
-- **Both together** — `Codes-<version>-Beta.zip` also includes the APK in the Android folder.
+- **Checksums** — `SHA256SUMS.txt` covers both downloads in `mac/build/`.
 
-The beta supports QR pairing over the internet and local pairing over Bluetooth or Wi-Fi. USB tooling stays on the build Mac. The script extracts both ZIPs, verifies the Mac signatures, compares the bundled APK with the signed original and writes a SHA-256 checksum for the combined archive. No account data, app preferences or private keys are packaged.
+The beta supports QR pairing over the internet and local pairing over Bluetooth or Wi-Fi. USB tooling stays on the build Mac. The packager verifies the two architectures, signatures, Android package version, download URL and single-app ZIP layout. No account data, app preferences or private keys are packaged.
 
 This script does not notarize or publish the app. A development signature may cause a warning or block on other Macs. See [Apple’s guidance](https://support.apple.com/en-us/102445).
 
 ### Signing the public beta
 
-The [0.9.0 beta 1 release](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.9.0-beta.1) follows the Developer ID distribution process used by [0.8.3 beta 2](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.2). Keep the personal installation separate.
+The [0.10.0 beta 1 release](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.10.0-beta.1) follows the Developer ID distribution process used by [0.8.3 beta 2](https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.8.3-beta.2). Keep the personal installation separate.
 
 1. Use the universal Mac build. Enable the hardened runtime on both `CodesTransport` and `Codes`. Sign the helper first. The app needs the Apple Events entitlement for browser matching and Mail, and the camera entitlement for QR scanning.
 2. Use Xcode’s **Developer ID** distribution method to sign with secure timestamps and submit the Mac app to [Apple’s notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). With a signed-in developer account, Xcode can use [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
-3. After acceptance, export the app with its ticket attached. Include that same app in both ZIP files. Keep the optional APK outside the app bundle.
-4. Extract each ZIP on a Mac. Run `codesign --verify --deep --strict --all-architectures Codes.app`, `xcrun stapler validate Codes.app` and `spctl --assess --type execute --verbose=2 Codes.app`. Confirm that Gatekeeper reports **Notarized Developer ID**. Compare the standalone APK to the copy in the combined ZIP, then generate `SHA256SUMS.txt` from all three final downloads.
+3. After acceptance, export the app with its ticket attached. Run `./mac/package-beta.sh /path/to/Notarized/Codes.app mac/build/CodesShare-<version>.apk /path/to/final` using the Android version in the APK filename.
+4. Extract the final ZIP on a Mac. Run `codesign --verify --deep --strict --all-architectures Codes.app`, `xcrun stapler validate Codes.app` and `spctl --assess --type execute --verbose=2 Codes.app`. Confirm that Gatekeeper reports **Notarized Developer ID**. Use the signed installer test below with the preceding release. Publish the ZIP, APK and checksums from the final directory under the same tag the app uses for its download QR.
 
 ## Install and update
 
@@ -49,7 +49,9 @@ cd mac
 
 The installer builds the app, installs it in `~/Applications/Codes.app` and opens it. It will leave a running copy alone. For a build without installation, run `./make-app.sh`. This produces `build/Codes.app` and a private, versioned ZIP for the build Mac’s architecture. The bundle includes Codes Share and the local copy of `adb`. It does not install anything on your phone. The build is for personal use. Review SDK redistribution rights and notarization requirements before distributing any package.
 
-**Updating a running copy** — Extract the ZIP, then choose **Settings → Advanced → Install update…**. Select the newer `Codes.app`. Codes verifies the signature and installed app’s signing requirement, checks for a higher three-part version and verifies the staged copy before swapping the two folders. The app restarts after the swap. There is no background release check or external update service.
+**Installing a download** — Open the unzipped `Codes.app` and choose **Install & Open**. This copies Codes into your user Applications folder. The original download stays in place. If you choose **Run Here**, keep the app in place so the shortcut and permissions can keep working.
+
+**Updating a running copy** — Open the newly downloaded `Codes.app` and choose **Update & Open**. Alternatively, click the gear in Settings and choose **Preferences → Install update…** (in 0.9.0, **Settings → Advanced → Install update…**). Select the newer `Codes.app`. Codes verifies the signature and installed app’s signing requirement, checks for a higher three-part version and verifies the staged copy before swapping the two folders. The app restarts after the swap. There is no background release check or external update service.
 
 The updater keeps previous apps in `~/Library/Application Support/Codes/Backups/`. For a manual rollback, quit Codes, keep the current bundle somewhere safe and copy the desired backup back as `Codes.app`. The app bundle is separate from Keychain and preferences. Backups contain no account data.
 
@@ -66,11 +68,11 @@ Run the following commands from `mac/`. The suite uses synthetic accounts and me
 | `./test.sh` | Shared verification fixtures, routing, expiry, malformed inputs, IMAP IDLE and fallback, MIME, SMS, link review rules, TOTP vectors, QR import and the phone protocol |
 | `./test.sh --layout` | Offscreen status pill, settings, picker and fallback renders in `.build/` |
 | `./test.sh --panel` | Live pill positioning, retry, search, Escape, stale actions and dismissal. Also covers picker navigation, selection, resizing, expiry and focus in a GUI session. |
-| `./test.sh --live-picker` | Runs just the live picker checks, including expiring offers and the sample picker in Settings. Leave the foreground app unchanged during the check. |
+| `./test.sh --live-picker` | Imports sample accounts, dispatches the shortcut inside the test process and checks search and Return on a private pasteboard. Add `--from-settings` to repeat with the import window in front and automatic paste on. Leave the foreground app unchanged during the check. |
 | `./test.sh --fields` | Native form with a private pasteboard. Tests single and split fields, mixed-case input, Tab and click offers, focus changes, auto-advance, fixed cells, rejected and partial input, expiry and Escape. Requires Accessibility for the test process. |
 | `./test.sh --web-fields` | Offline WebKit forms with a private pasteboard. Tests single and split fields with digits, letters and hyphens, and checks that chat, editor, search, password, voucher, card security and ambiguous inputs leave the pasteboard and form alone. Requires Accessibility for the test process. |
 | `./test.sh --benchmark` | Optimized Swift build, median and p95 local timings with up to 2,000 generated accounts. Excludes real apps, network time and user input. |
-| `./test.sh --install-check /path/to/old/Codes.app /path/to/new/Codes.app` | Disposable install, modification rejection, signed upgrade, backup and downgrade rejection using two signed versions |
+| `./test.sh --install-check /path/to/old/Codes.app /path/to/new/Codes.app` | Disposable install, Finder icon, download QR decoding, modification rejection, signed upgrade, backup and downgrade rejection using two signed versions |
 
 The synthetic cases in [verification.tsv](../share/tests/verification.tsv) run in Swift and in the Java build. Each row has an expected email result, an expected body-only result, a subject and a body. Use a dash for a message that should be ignored. None of these tests need a real account.
 
@@ -101,8 +103,9 @@ For the QR check, use a clean AVD named `CodesEdge` on port 5572 with the signed
 
 - Add `--repeat` for seven synthetic SMS exchanges with median delivery and retrieval times.
 - Add `--cold` to verify the saved pairing after relaunch. The test puts the emulator screen to sleep, releases the cached process, injects a text and waits 18 seconds after the first offer to request the code.
+- Use `--qr --upgrade` with Codes Share 1.9.0 installed and `TEST_APK` set to the absolute path of the new signed APK. The check pairs with the older app and enables SMS before upgrading. It verifies the saved pairing and source choice on relaunch.
 - Add `--camera` to open the viewfinder before image import. This checks camera startup and image decoding separately.
-- For the Camera2 scan path use `--virtual-scene` with `-camera-back virtualscene`. Aim the virtual camera at the wall poster first. With the Toren1BD scene, a working physical model position in meters is `(-2.18, 0.9, 2.92)` and rotation in degrees is `(13, -150, 0)`. The test replaces the poster with the temporary QR and resets it afterward. A real device check is still useful for autofocus, display glare and manufacturer power policies.
+- For the Camera2 scan path use `--virtual-scene` with `-camera-back virtualscene`. Aim the virtual camera at the wall poster first. With the Toren1BD scene, a working physical model position in meters is `(-2.307, 1.10, 2.718)` and rotation in degrees is `(17, -150, 8.5)`. Check that the chair clears the bottom of the QR. The test replaces the poster with the temporary QR and resets it afterward. A real device check is still useful for autofocus, display glare and manufacturer power policies.
 
 Run `./mac/test.sh --edge` for the live Mac-only integration check. It uses synthetic credentials and tests the five pairing sheet layouts, setup proof rejection, approval, retiring the QR room, cancellation, failure to save a replacement, automatic recovery from socket loss, pause, resume and forget. These network checks need internet access.
 

@@ -4,24 +4,29 @@
 </picture>
 
 <p align="center">
-  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/Codes-0.9.0-macOS.zip">Download for Mac</a></strong>
+  <strong><a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.10.0-beta.1/Codes-0.10.0-macOS.zip">Download for Mac</a></strong>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/CodesShare-1.9.0.apk">Android companion</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/download/v0.10.0-beta.1/CodesShare-1.10.0.apk">Android companion</a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.9.0-beta.1">Beta notes &amp; checksums</a>
+  <a href="https://github.com/devvMuhammad/autofill-codes/releases/tag/v0.10.0-beta.1">Beta notes &amp; checksums</a>
 </p>
 
 **Stay on the sign-in page.** Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd> in a verification field. Codes finds a matching code from your inbox, authenticator or paired Android phone. One verified match fills directly. If you have two accounts on the same site, you get a choice right beside the field.
 
-**Codes 0.9.0 beta 1** runs on Apple silicon and Intel Macs with macOS 13 or later. The public Mac app is signed with Developer ID and notarized by Apple.
+**Codes 0.10.0 beta 1** runs on Apple silicon and Intel Macs with macOS 13 or later. The public Mac app is signed with Developer ID and notarized by Apple.
 
-**Using Android 12 or later?** [Pair once by QR code](docs/android.md#pair-with-a-qr-code) with Codes Share 1.9.0. Your phone can use mobile data while your Mac uses campus Wi-Fi. Both devices need internet access for this route, and Bluetooth can stay off. [Download both apps together](https://github.com/devvMuhammad/autofill-codes/releases/download/v0.9.0-beta.1/Codes-0.9.0-Beta.zip).
+**Using Android 12 or later?** The Mac app has a download QR for Codes Share 1.10.0. [Pair once](docs/android.md#pair-with-a-qr-code) and your phone can use mobile data while your Mac uses campus Wi-Fi. Both devices need internet access for this route, and Bluetooth can stay off.
 
-## Try it without an account
+## From download to your first code
 
-1. Unzip the Mac download, move **Codes.app** to **Applications** and open it.
-2. Click the **key** in the menu bar and choose **Settings → Try picker**.
-3. Type `vpn` and press <kbd>Return</kbd>. A sample code appears in Settings. The demo leaves your clipboard and accounts alone.
+1. **Open Codes.app** directly after unzipping. Choose **Install & Open** or **Update & Open**. Look for the C with three dots in the menu bar to reopen Settings.
+2. **Try the shortcut shown in Settings.** It starts as <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd> if available. Click the keycaps to change it. With no source connected, choose **Try a sample**, type `vpn` and press <kbd>Return</kbd>. The result appears in Settings without touching your clipboard.
+3. **Add [one source](#connect-a-source).** After importing, press the shortcut or click **Open picker**. Search by site or account and press <kbd>Return</kbd> to copy. You can do this immediately, even without Accessibility.
+4. **For one-press fills**, select **Allow access** and [enable Codes in macOS Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac). Automatic paste starts on. Click a verification field and press the shortcut. One verified match fills right away. Otherwise you choose. Your browser may also ask to let Codes check the active tab.
+
+<p align="center">
+  <img src="docs/images/mac-setup.png" width="510" alt="Codes settings with the current shortcut, automatic paste, import, email, Android and local sources.">
+</p>
 
 <p align="center">
   <img src="docs/images/inline.png" width="332" alt="The Codes picker with sample email, text and authenticator codes.">
@@ -33,7 +38,7 @@
 
 ## Connect a source
 
-Start with one source in **Settings**. For real fills, enable **Automatic paste** and grant Accessibility access. Your browser may also ask for permission to check the active tab.
+Choose only the sources you want in **Settings**. Select **Open at login** if you want Codes ready after a restart.
 
 | Source | Setup |
 | --- | --- |
@@ -45,7 +50,7 @@ Start with one source in **Settings**. For real fills, enable **Automatic paste*
 
 ## Press once
 
-Click the code field and use <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>C</kbd>. You can change the shortcut in Settings. Existing installs keep their shortcut.
+Use your shortcut in the code field. Outside a recognized field, the picker lets you copy a code for manual paste. You can turn off **Automatic paste** to use the picker everywhere. Existing installs keep their shortcut and any explicit opt-out.
 
 **Still waiting for the email?** You can press the shortcut before it arrives. When Gmail is a possible source, Codes checks the inbox for up to eight seconds and fills as soon as it finds a verified match. Pressing the shortcut again while **Fetching** cancels the lookup.
 

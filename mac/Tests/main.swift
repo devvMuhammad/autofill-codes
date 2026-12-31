@@ -568,6 +568,10 @@ if CommandLine.arguments.contains("--panel") || CommandLine.arguments.contains("
             }
             if CommandLine.arguments.contains("--live-picker") {
                 await livePickerChecks(app, sample: sample)
+                await testImportedShortcut(app)
+                if CommandLine.arguments.contains("--from-settings") {
+                    await testImportedShortcut(app, inSettings: true)
+                }
                 print(failures == 0 ? "LIVE PICKER PASS" : "\(failures) FAILED")
                 exit(failures == 0 ? 0 : 1)
             }
@@ -625,6 +629,10 @@ if CommandLine.arguments.contains("--panel") || CommandLine.arguments.contains("
 if CommandLine.arguments.contains("--layout") {
     MainActor.assumeIsolated {
         _ = NSApplication.shared
+        testShortcutPolicy()
+        let fresh = SettingsModel(accessGranted: false)
+        fresh.registered = true
+        captureSettings(fresh, "new", light: true)
         renderPillExamples()
         renderInlineExamples()
         renderOfferExamples()
@@ -681,7 +689,8 @@ if CommandLine.arguments.contains("--layout") {
                 try? rep.representation(using: .png, properties: [:])?.write(to: file)
             }
         }
-        let model = SettingsModel()
+        let model = SettingsModel(accessGranted: true)
+        model.registered = true
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         model.edit(.email, value: "example@gmail.com")
@@ -731,8 +740,16 @@ if CommandLine.arguments.contains("--layout") {
         check("unrelated QR keeps scanning", model.scanNote != nil && !model.finished)
         model.accept([second])
         check("export complete", model.finished && model.progress == nil && model.scanNote == nil)
-        expect("import summary", model.importSummary, "Added 3 accounts. 1 uses a kind of code Codes can’t generate.")
+        expect("import summary", model.importSummary, "Added 3 accounts. Skipped 1 unsupported account.")
         check("camera never started", model.camera == .off)
+        captureSettings(model, "complete", light: true)
+        check("usable export has a shortcut", model.importedUsableAccounts)
+        model.edit(.authenticator)
+        model.label = "Setup fixture"
+        model.secret = "JBSWY3DPEHPK3PXP"
+        model.submit()
+        check("single account ends at picker instructions", model.finished && model.secret.isEmpty && model.importedUsableAccounts)
+        if let last = LocalAccounts.shared.accounts.last, last.name == "Setup fixture" { LocalAccounts.shared.remove(last) }
         model.accept([exportLink([exportEntry("later-export-key-0000", "four@example.com", "Sentry")], id: 9)])
         expect("another export after finishing", model.importSummary, "Added 1 account.")
         check("later export saved", model.finished && LocalAccounts.shared.accounts.count == 4)
@@ -754,26 +771,13 @@ if CommandLine.arguments.contains("--layout") {
         model.edit(.email)
         check("email closes advanced", !model.showsAdvanced)
         model.edit(nil)
-        let view = SettingsView(model: model)
-        let host = NSHostingView(rootView: view)
-        var plainHeight: CGFloat = 0
-        for mode in [nil, SettingsModel.Editor.email, .advanced, .authenticator, .scan] {
+        for mode in [nil, SettingsModel.Editor.email, .advanced, .authenticator, .scan, .methods, .accounts] {
             model.edit(mode)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-            let size = host.fittingSize
-            check("layout", size.width >= 480 && size.height > 200 && size.height < 750)
-            if mode == nil { plainHeight = size.height }
-            // The setup-key form takes the place of the account list, so only the scanner is always taller.
-            if mode == .scan { check("scanner expands the window", size.height > plainHeight) }
-            print("Layout", size)
-            host.setFrameSize(size)
-            host.layoutSubtreeIfNeeded()
-            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                host.cacheDisplay(in: host.bounds, to: rep)
-                let file = URL(fileURLWithPath: ".build/layout-\(mode.map { String(describing:$0) } ?? "default").png")
-                try? rep.representation(using: .png, properties: [:])?.write(to: file)
-            }
+            captureSettings(model, mode.map { String(describing:$0) } ?? "default")
         }
+        model.edit(nil)
+        model.registered = false
+        captureSettings(model, "conflict", light: true)
     }
 }
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

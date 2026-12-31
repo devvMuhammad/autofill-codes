@@ -10,7 +10,7 @@ enum AppInstaller {
         case mismatch = "This update has a different signing identity."
         case version = "Choose a newer version of Codes."
         case location = "The app folder must be writable and on the same disk as your home folder."
-        case alreadyRunning = "Use Install update in the running app’s Advanced settings."
+        case alreadyRunning = "Quit the other copy of Codes and open this one again."
     }
 
     struct Receipt {
@@ -18,8 +18,11 @@ enum AppInstaller {
         let backup: URL?
     }
 
+    enum Launch { case start, openInstalled, offerUpdate }
+
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let installed = home.appendingPathComponent("Applications/Codes.app")
+    static let systemApp = URL(fileURLWithPath: "/Applications/Codes.app")
     static let backups = home.appendingPathComponent("Library/Application Support/Codes/Backups")
     private static let identifier = "com.codes.mac"
     private static let checkFlags = SecCSFlags(rawValue: kSecCSCheckNestedCode | kSecCSCheckAllArchitectures | kSecCSStrictValidate)
@@ -41,6 +44,37 @@ enum AppInstaller {
     static func newer(_ candidate: String, than current: String) -> Bool {
         guard let a = components(candidate), let b = components(current) else { return false }
         return b.lexicographicallyPrecedes(a)
+    }
+
+    // macOS may still report a temporary bundle path after the handoff.
+    // Only redirect once, after verifying both signatures in offerInstall.
+    static func launch(_ source: String, installed: String, afterInstall: Bool) throws -> Launch {
+        if afterInstall {
+            guard source == installed else { throw Failure.version }
+            return .start
+        }
+        return newer(source, than: installed) ? .offerUpdate : .openInstalled
+    }
+
+    /// Downloads can be launched from a randomized App Translocation path.
+    /// Choose a stable home before registering shortcuts or asking for access.
+    static func installTarget(for source: URL, userApp: URL = installed, sharedApp: URL = systemApp) -> URL? {
+        let files = FileManager.default
+        let location = source.resolvingSymlinksInPath().standardizedFileURL
+        for app in [userApp, sharedApp] {
+            let folder = app.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            if location.path.hasPrefix(folder.path + "/") { return nil }
+        }
+        return [userApp, sharedApp].first { files.fileExists(atPath: $0.path) } ?? userApp
+    }
+
+    private static func checkUpdate(_ incoming: URL, against current: URL) throws -> SecRequirement {
+        var requirement: SecRequirement?
+        let code = try validated(current)
+        guard SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess,
+              let requirement else { throw Failure.unsigned }
+        _ = try validated(incoming, requirement: requirement)
+        return requirement
     }
 
     private static func validated(_ url: URL, requirement: SecRequirement? = nil) throws -> SecStaticCode {
@@ -67,14 +101,14 @@ enum AppInstaller {
         var requirement: SecRequirement?
         let current: String?
         if files.fileExists(atPath: app.path) {
-            let code = try validated(app)
-            guard SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess,
-                  requirement != nil else { throw Failure.unsigned }
+            requirement = try checkUpdate(incoming, against: app)
             current = try version(at: app)
-        } else { current = nil }
+        } else {
+            _ = try validated(incoming)
+            current = nil
+        }
         let version = try version(at: incoming)
         if let current, !newer(version, than: current) { throw Failure.version }
-        _ = try validated(incoming, requirement: requirement)
         let staging = root.appendingPathComponent((current ?? "Install") + "." + UUID().uuidString)
         try files.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let copy = staging.appendingPathComponent("Codes.app")
@@ -97,6 +131,72 @@ enum AppInstaller {
 
     static func description(_ error: Error) -> String {
         (error as? Failure)?.rawValue ?? "Couldn’t install Codes. Check disk space and folder permissions."
+    }
+
+    /// Returns true if the launch is handed off or cancelled. A first install
+    /// is a copy, never a move or deletion of the user's download.
+    @MainActor static func offerInstall(running: NSRunningApplication?) -> Bool {
+        let source = Bundle.main.bundleURL
+        guard source.pathExtension == "app", Bundle.main.bundleIdentifier == identifier,
+              let target = installTarget(for: source) else { return false }
+        let updating = FileManager.default.fileExists(atPath: target.path)
+        NSApp.activate(ignoringOtherApps: true)
+        do {
+            let version = try self.version(at: source)
+            if updating {
+                _ = try checkUpdate(source, against: target)
+                switch try launch(version, installed: self.version(at: target),
+                                  afterInstall: CommandLine.arguments.contains("--after-install")) {
+                case .start: return false
+                case .offerUpdate: break
+                case .openInstalled:
+                    if running != nil { return false }
+                    try restart(at: target)
+                    return true
+                }
+            }
+            if let running {
+                guard let other = running.bundleURL else { throw Failure.alreadyRunning }
+                _ = try checkUpdate(source, against: other)
+                if try newer(self.version(at: other), than: version) { throw Failure.version }
+            }
+            let alert = NSAlert()
+            alert.icon = CodesBrand.artwork
+            alert.messageText = updating ? "Update Codes to \(version)?" : "Install Codes in Applications?"
+            alert.informativeText = updating
+                ? "Codes will keep a backup and reopen with your accounts, shortcut and phone pairing."
+                : "Keep Codes in your Applications folder so the shortcut and permissions keep working after you clear Downloads."
+            if running != nil { alert.informativeText += " This will close the running copy." }
+            alert.addButton(withTitle: updating ? "Update & Open" : "Install & Open")
+            let canRunHere = !updating && running == nil
+            alert.addButton(withTitle: canRunHere ? "Run Here" : "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                if canRunHere { return false }
+                NSApp.terminate(nil)
+                return true
+            }
+            if let running, !running.isTerminated {
+                guard running.terminate() else { throw Failure.alreadyRunning }
+                let limit = Date().addingTimeInterval(4)
+                while !running.isTerminated && Date() < limit {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+                }
+                guard running.isTerminated else { throw Failure.alreadyRunning }
+            }
+            try install(source, to: target, backups: backups)
+            try restart(at: target)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = updating ? "Couldn’t open the update" : "Couldn’t install Codes"
+            alert.informativeText = description(error)
+            alert.addButton(withTitle: "Close")
+            if updating { alert.addButton(withTitle: "Show Installed Copy") }
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([target])
+            }
+            NSApp.terminate(nil)
+        }
+        return true
     }
 
     static func installCurrentBuild() -> Never {
@@ -130,10 +230,12 @@ enum AppInstaller {
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.arguments = ["-c", """
-            for attempt in 1 2 3 4 5 6 7 8 9 10; do
-                if ! /bin/kill -0 "$1" 2>/dev/null; then exec /usr/bin/open "$2"; fi
-                /bin/sleep 0.3
+            remaining=100
+            while /bin/kill -0 "$1" 2>/dev/null && [ "$remaining" -gt 0 ]; do
+                /bin/sleep 0.1
+                remaining=$((remaining - 1))
             done
+            exec /usr/bin/open "$2" --args --settings --after-install
             """, "relaunch", String(getpid()), app.path]
         relaunch.standardInput = FileHandle.nullDevice
         relaunch.standardOutput = FileHandle.nullDevice

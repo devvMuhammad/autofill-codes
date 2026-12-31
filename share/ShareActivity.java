@@ -38,6 +38,10 @@ public final class ShareActivity extends Activity {
     private final Runnable clearTest = () -> {
         if (home && !active) ui.connection(ShareUi.Connection.PAIRED);
     };
+    private final Runnable checkNewPair = () -> {
+        if (home && !active && !isFinishing() && !isDestroyed() && prefs.contains(InternetMac.ENTRY))
+            submit(MacConnection.Route.INTERNET);
+    };
     private static String encode(byte[] b) { return Base64.getEncoder().encodeToString(b); }
 
     @Override public void onCreate(Bundle b) {
@@ -217,6 +221,10 @@ public final class ShareActivity extends Activity {
 
     private void scanned(String text) {
         clearQr();
+        if (text != null && text.startsWith("https://github.com/devvMuhammad/autofill-codes/releases")) {
+            qrProblem("You already have the app","Click Show pairing QR on your Mac. Then scan the new code here.");
+            return;
+        }
         if (text==null) {
             qrProblem("Can’t read this image","Choose a clear image of the whole QR code, including its white border, or scan the Mac screen.");
             return;
@@ -232,7 +240,7 @@ public final class ShareActivity extends Activity {
         } catch (PairQr.Stale e) {
             qrProblem("Check the time","Show a fresh QR code in Codes on your Mac. Each code lasts 90 seconds. Check the time on both devices.");
         } catch (IOException e) {
-            qrProblem("Check the QR code","Use the pairing code from Codes → Settings → Android on your Mac.");
+            qrProblem("Check the QR code","In Codes on your Mac, choose Pair with QR Code, then Show pairing QR.");
         } catch (Exception e) {
             qrProblem("Can’t prepare pairing","Check for updates on both devices and try pairing again.");
         }
@@ -548,15 +556,24 @@ public final class ShareActivity extends Activity {
             ui.refreshSources();
             return;
         }
+        boolean settings = sms && prefs.getBoolean("askedForSms",false) &&
+            !PhoneOffer.permitted(this,id) && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECEIVE_SMS);
         ui.openSheet(R.drawable.shield,"Use " + label + " codes?",
             (sms ? "Codes Share checks new SMS messages on this phone for sign-in codes. It cannot read your inbox." :
              "Android notification access covers all apps. Codes Share checks only new previews from sources you turn on. Hidden codes stay unavailable.") +
-            "\n\nAnyone using " + macName() + " can request each offered code for 30 seconds. No sender, conversation or message text is sent. Turn this off here at any time.",false);
-        ui.confirm("Continue",false,() -> {
+            "\n\nAnyone using " + macName() + " can request each offered code for 30 seconds. No sender, conversation or message text is sent." +
+            (settings ? "\n\nIn app settings, choose Permissions → SMS → Allow. Return here when done." : ""),false);
+        ui.confirm(settings ? "Open settings" : "Continue",false,() -> {
             if (!sameMac()) return;
             awaiting = id;
             if (PhoneOffer.permitted(this,id)) { finishPermission(); return; }
-            if (sms) {
+            if (settings) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package",getPackageName(),null)));
+                } catch (ActivityNotFoundException | SecurityException ignored) { finishPermission(); }
+            } else if (sms) {
+                prefs.edit().putBoolean("askedForSms",true).apply();
                 requestPermissions(new String[]{android.Manifest.permission.RECEIVE_SMS},1);
             } else {
                 ComponentName listener = new ComponentName(this,WhatsAppNotices.class);
@@ -588,7 +605,7 @@ public final class ShareActivity extends Activity {
         super.onResume();
         if (scanning && !picking) openCamera();
         if (!home || !sameMac()) return;
-        if (PhoneOffer.WHATSAPP.equals(awaiting) || PhoneOffer.TELEGRAM.equals(awaiting)) finishPermission();
+        if (awaiting != null) finishPermission();
         else ui.refreshSources();
     }
 
@@ -651,6 +668,7 @@ public final class ShareActivity extends Activity {
 
     private void submit(MacConnection.Route only) {
         if (active || (!pairing && !sameMac())) return;
+        getWindow().getDecorView().removeCallbacks(checkNewPair);
         active = true;
         final boolean testing = home;
         getWindow().getDecorView().removeCallbacks(clearTest);
@@ -693,6 +711,26 @@ public final class ShareActivity extends Activity {
             if (success) getWindow().getDecorView().postDelayed(clearTest,10000);
             return;
         }
+        if (pairing && success) {
+            // Go straight to the source switches. The QR exchange used a
+            // temporary channel, so verify the saved route once it's ready.
+            boolean byQr = invite != null;
+            clearQr();
+            pairing = wireless = false;
+            nearbySetup = null;
+            discovery = null;
+            pairedAlias = prefs.getString("alias",null);
+            startPage();
+            if (byQr) {
+                ui.connection(ShareUi.Connection.CHECKING);
+                getWindow().getDecorView().postDelayed(checkNewPair,1000);
+            } else {
+                ui.connection(byCable ? ShareUi.Connection.USB :
+                    route == MacConnection.Route.BLUETOOTH ? ShareUi.Connection.BLUETOOTH : ShareUi.Connection.OK);
+                getWindow().getDecorView().postDelayed(clearTest,10000);
+            }
+            return;
+        }
         ui.begin(false,null);
         if (!success) {
             if (invite!=null) {
@@ -711,17 +749,6 @@ public final class ShareActivity extends Activity {
                 "Keep Pair over Wi-Fi open on your Mac. If this network blocks nearby devices, pair with a QR code.");
             if (pairing && usb) ui.actions("Done",this::finish,null,null);
             else ui.actions("Try again",pairing ? this::findMac : this::submit,"Cancel",this::back);
-        } else if (pairing) {
-            ui.symbol(R.drawable.check,false);
-            ui.title("Connected",(byCable ? "On campus Wi-Fi, enable internet sharing on your Mac and in Connections here before unplugging. " :
-                    wireless ? "" : "Unplug the cable and turn off USB debugging. ") +
-                    "Choose which codes to offer to " + macName() + ". All sources are off until you enable them.");
-            clearQr();
-            pairing = wireless = false;
-            nearbySetup = null;
-            discovery = null;
-            pairedAlias = prefs.getString("alias",null);
-            ui.actions("Choose sources",this::startPage,"Done",this::finish);
         } else {
             ui.symbol(R.drawable.check,false);
             ui.title("Sent to your Mac","Use your Codes shortcut and choose Shared code, or click Copy on your Mac.");
@@ -760,6 +787,7 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onDestroy() {
         getWindow().getDecorView().removeCallbacks(clearTest);
+        getWindow().getDecorView().removeCallbacks(checkNewPair);
         ui.dismiss();
         stopCamera();
         cancelNearbyScan();

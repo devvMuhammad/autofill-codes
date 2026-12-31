@@ -34,6 +34,7 @@ final class ShareUi {
     private TextView issue;
     private Runnable autoTest;
     private LinearLayout sources;
+    private TextView sourceHint;
     private final java.util.Map<String, SourceRow> rows = new java.util.LinkedHashMap<>();
 
     ShareUi(Activity owner) {
@@ -181,12 +182,13 @@ final class ShareUi {
         dismiss();
         rows.clear();
         sources=null;
+        sourceHint=null;
         test=null;
         devices=null;
         body.removeAllViews();
         scroll.scrollTo(0,0);
         LinearLayout bar = row();
-        ImageView mark = icon(R.drawable.key,0);
+        ImageView mark = icon(R.drawable.codes,0);
         mark.setBackground(shape(brand,11,light ? 0 : 0x337ff8c6));
         mark.setPadding(dp(6),dp(6),dp(6),dp(6));
         bar.addView(mark,dp(36),dp(36));
@@ -220,7 +222,7 @@ final class ShareUi {
         if (height >= (large ? 820 : 740)) hero();
         else flex(0,.35f);
         centered("Connect your Mac",large ? 26 : 31,710,ink,16).setAccessibilityHeading(true);
-        String steps = "Open Codes → Settings → Android on your Mac. Choose Pair with QR Code to get started.";
+        String steps = "In Codes on your Mac, choose Pair with QR Code, then Show pairing QR.";
         if (height >= 540 && !large) centered(steps,16,400,muted,12).setLineSpacing(0,1.22f);
         pairingChoices(scan,bluetooth,wifi);
         if (height < 540 || large) centered(steps,15,400,muted,16).setLineSpacing(0,1.22f);
@@ -260,7 +262,7 @@ final class ShareUi {
     }
     TextureView camera(Runnable image,Runnable cancel) {
         begin(false,null);
-        title("Scan QR code","In Codes on your Mac, open Settings → Android → Pair with QR Code. Fit the full square in the frame.");
+        title("Scan QR code","Click Show pairing QR in Codes on your Mac. Fit the full square in the frame.");
         int side=dp(Math.min(304,Math.max(180,app.getResources().getConfiguration().screenWidthDp-64)));
         TextureView preview=new TextureView(app);
         preview.setContentDescription("Camera preview");
@@ -504,10 +506,14 @@ final class ShareUi {
         info.setColorFilter(muted);
         head.addView(info,dp(48),dp(48));
         add(body,head,compact ? 10 : 17);
+        sourceHint = label("",14,460,muted);
+        sourceHint.setLineSpacing(0,1.15f);
+        sourceHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(body,sourceHint,0);
         sources = column();
         sources.setBackground(shape(surface,24,line));
         sources.setClipToOutline(true);
-        add(body,sources,3);
+        add(body,sources,12);
     }
 
     /** The row owns touch and accessibility. This view only draws its state. */
@@ -606,7 +612,7 @@ final class ShareUi {
         }
         void update(boolean enabled, boolean needsAccess) {
             control.setChecked(enabled);
-            subtitle.setText(needsAccess ? "Permission needed" : detail);
+            subtitle.setText(needsAccess ? "Tap to review access" : detail);
             subtitle.setTextColor(needsAccess ? danger : muted);
             setStateDescription(needsAccess ? "Permission needed" : enabled ? "On" : "Off");
         }
@@ -632,6 +638,8 @@ final class ShareUi {
     void refreshSources() {
         android.content.SharedPreferences prefs = app.getSharedPreferences("link",Context.MODE_PRIVATE);
         boolean sms = false;
+        int enabled = 0;
+        boolean missing = false;
         for (String id : rows.keySet()) {
             SourceRow view = rows.get(id);
             if (PhoneOffer.MATCH_SITES.equals(id)) {
@@ -642,9 +650,19 @@ final class ShareUi {
                 boolean allowed = (wanted || view.declined) && PhoneOffer.permitted(app,id);
                 if (allowed) view.declined = false;
                 boolean on = wanted && allowed;
-                view.update(on,view.declined || (wanted && !on));
+                boolean needsAccess = view.declined || (wanted && !on);
+                if (on) enabled++;
+                if (needsAccess) missing=true;
+                view.update(on,needsAccess);
                 if (PhoneOffer.SMS.equals(id)) sms=on;
             }
+        }
+        if (sourceHint!=null) {
+            String hint = missing ? "Review access below to finish setup." :
+                enabled==0 ? "Turn on a source to get codes on your Mac." :
+                (enabled==1 ? "1 source on" : enabled + " sources on") + " · Use your Mac shortcut in a code field.";
+            sourceHint.setTextColor(missing ? danger : enabled==0 ? muted : accent);
+            if (!TextUtils.equals(sourceHint.getText(),hint)) sourceHint.setText(hint);
         }
     }
     void manual(Runnable how) {

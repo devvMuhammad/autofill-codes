@@ -4,7 +4,14 @@ import AppKit
 /// before every side effect, even after waiting for a code or a new TOTP.
 @MainActor final class Grabber {
     static let shared = Grabber()
-    enum Request { case fill, search, authenticators, scan }
+    enum Request { case fill, search, authenticators, scan, copy }
+    private let storageState: () -> CredentialCache.State
+    private let board: NSPasteboard
+
+    init(board: NSPasteboard = .general, storageState: @escaping @MainActor () -> CredentialCache.State = { Sources.shared.state }) {
+        self.board = board
+        self.storageState = storageState
+    }
     private var task: Task<Void,Never>?
     private var arrivals: AsyncStream<Void>.Continuation?
     private var retryContext: FrontContext?
@@ -46,27 +53,37 @@ import AppKit
     }
 
     private var authorized: Bool {
-        (Sources.shared.state == .ready || Sources.shared.state == .missing) && !LocalAccounts.shared.unreadable
+        let state = storageState()
+        return (state == .ready || state == .missing) && !LocalAccounts.shared.unreadable
+    }
+
+    /// Browsing a saved account doesn't require inspecting a window, asking
+    /// the browser for access, or touching the focused control.
+    static func needsTarget(_ request: Request, insideCodes: Bool, canPaste: Bool) -> Bool {
+        switch request {
+        case .copy: return false
+        case .scan: return true
+        case .fill, .search, .authenticators: return !insideCodes && canPaste
+        }
     }
 
     func trigger(_ request: Request = .fill) {
-        if busy { cancel(); return }
+        if busy {
+            cancel()
+            if request == .fill { return }
+        }
         clearSuggestion()
         FillFallback.shared.hide()
         let origin = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        if request == .fill && origin == getpid() {
-            SettingsWindow.shared.tryShortcut()
-            return
-        }
         pressed = ProcessInfo.processInfo.systemUptime
         Pill.shared.hide()
-        if request == .fill {
-            guard Paste.canType else {
-                return Pill.shared.show("Field access is off", .info, buttons: [
-                    .init(title: "Settings") { SettingsWindow.shared.show() },
-                    .init(title: "Search codes", style: .search) { self.trigger(.search) }
-                ])
-            }
+        guard authorized else { return settings("Unlock Codes to use your saved accounts.") }
+        if origin == getpid() {
+            SettingsWindow.shared.stopPractice()
+            if request == .fill && !Sources.shared.hasSource, SettingsWindow.shared.tryShortcut() { return }
+        }
+        let inspect = Self.needsTarget(request, insideCodes: origin == getpid(), canPaste: Paste.canType)
+        if inspect && request == .fill {
             checkingField = true
             Hotkey.shared.onEscape(self) { self.cancel() }
         }
@@ -78,16 +95,23 @@ import AppKit
                 }
             }
             guard !Task.isCancelled else { return }
+            if !inspect {
+                var context = FrontContext()
+                context.pid = origin ?? 0
+                guard inFront(context) else { return changed() }
+                return await run(context, request: request == .fill ? .copy : request)
+            }
             var context = await FrontContext.capture(expectedPID: origin, locateField: request == .fill || request == .search,
                                                      forShortcut: request == .fill)
             guard !Task.isCancelled else { return }
             finishFieldCheck()
             guard inFront(context) else { return changed() }
-            if request == .fill && !context.acceptsShortcut {
-                return Pill.shared.noField(near: context.anchor)
-            }
             guard authorized else { return settings("Unlock Codes to use your saved accounts.") }
-            if request == .fill { fetching(near: context.anchor) }
+            if request == .fill && !context.acceptsShortcut {
+                // Don't redirect focus or poll inboxes for a search box,
+                // password field or a window with no verification field.
+                return await run(context, request: .copy)
+            }
             await context.focusCodeField()
             guard !Task.isCancelled else { return }
             contextTime = elapsed()
@@ -128,7 +152,8 @@ import AppKit
     }
 
     private enum CopyReason: String {
-        case access = "Enable Automatic paste in Codes settings."
+        case access = "Allow Codes in Accessibility to fill automatically."
+        case disabled = "Automatic paste is off in Codes settings."
         case tab = "Codes couldn’t verify this browser tab."
         case field = "Codes couldn’t find the verification field."
         case blocked = "This looks like a different kind of field."
@@ -144,7 +169,8 @@ import AppKit
 
         var short: String {
             switch self {
-            case .access: return "Automatic paste is off"
+            case .access: return "Allow Accessibility to fill"
+            case .disabled: return "Copy only"
             case .tab: return "Couldn’t verify this tab"
             case .field: return "No code field found"
             case .blocked: return "Not a code field"
@@ -154,9 +180,11 @@ import AppKit
     }
 
     private func copyReason(_ ctx: FrontContext) -> CopyReason? {
-        if !Paste.canType { return .access }
+        if !Paste.automaticEnabled() { return .disabled }
+        if !Paste.accessGranted { return .access }
+        if ctx.pid == getpid() { return .field }
         if ctx.isBrowser && ctx.pageURL == nil { return .tab }
-        if ctx.pid == getpid() || ctx.field == nil { return .field }
+        if ctx.field == nil { return .field }
         if !ctx.hasCodeField { return .blocked }
         return nil
     }
@@ -173,7 +201,7 @@ import AppKit
         if hint == .email {
             if Email.shared.watching { return nil }
             if local.enabled.contains(.mail) { return local.issues[.mail] }
-            if Email.shared.accounts.isEmpty { return "Add an inbox in Settings or turn on Apple Mail under Advanced." }
+            if Email.shared.accounts.isEmpty { return "Add an inbox or turn on Apple Mail in Settings." }
             if Email.shared.status.values.contains("Reconnect") { return "Reconnect your inbox in Settings." }
             return "Your inbox is reconnecting."
         }
@@ -205,12 +233,14 @@ import AppKit
         if !browse && (choices.waiting != nil || choices.rows.isEmpty) {
             choices.notice = availability(ctx.hint)
         }
-        if request == .search {
-            choices.title = "Search codes"
-            choices.waiting = nil
-            for index in choices.rows.indices { choices.rows[index].secondary = false }
+        if request == .search || request == .copy {
+            if request == .copy { choices.rows.removeAll { $0.kind == .link } }
+            choices.showAllCodes()
+            if choices.rows.isEmpty && !Sources.shared.hasSource {
+                choices.notice = "Add an authenticator, inbox or phone to get started."
+            }
         }
-        if ctx.prompt.setup && !browse && (!ctx.isBrowser || ctx.pageURL != nil) {
+        if ctx.prompt.setup && !browse && request != .copy && (!ctx.isBrowser || ctx.pageURL != nil) {
             choices.rows.insert(.scan, at: 0)
             choices.title = "Set up an authenticator"
             choices.waiting = nil
@@ -218,8 +248,8 @@ import AppKit
         return choices
     }
 
-    /// The shortcut never opens a picker just to wait. Wake once per batch
-    /// from a provider, keeping one deadline even when unrelated codes arrive.
+    /// Wake once per batch from a provider, keeping one deadline even when
+    /// unrelated codes arrive. Visible pickers update without auto-selection.
     func sourcesChanged() {
         arrivals?.yield()
         AccountPicker.shared.refresh()
@@ -294,7 +324,13 @@ import AppKit
             return suggestions(ctx)
         }
         let initial = snapshot()
-        guard initial.waiting != nil, !ctx.prompt.blockedField, canReceive(ctx.hint) else { return initial }
+        guard initial.waiting != nil, !ctx.prompt.blockedField, canReceive(ctx.hint),
+              !(ctx.hint == .unknown && !LocalAccounts.shared.accounts.isEmpty) else { return initial }
+        // A cached result or a local account can be shown immediately. Only
+        // display progress when we're actually waiting for another source.
+        Pill.shared.fetching(near: ctx.anchor, search: LocalAccounts.shared.accounts.isEmpty ? nil : {
+            self.trigger(.search)
+        }) { self.cancel() }
         let (changes, source) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         arrivals = source
         let refresh = (ctx.hint == .email || ctx.hint == .unknown) && Email.shared.setLookupActive(true)
@@ -331,32 +367,58 @@ import AppKit
 
     private func run(_ ctx: FrontContext, request: Request, accepted: InlineSuggestion? = nil) async {
         CodeStore.shared.prune()
-        let target = destination(ctx)
+        let target = request == .copy ? nil : destination(ctx)
         let pick: PickerAccount
         let picked: Bool
         var automatic: PickerAccount?
+        var pickerRequest = request
         if let accepted {
             let current = suggestions(ctx)
             guard InlineSuggestion(current) == accepted, accepted.expires > Date() else { return expired() }
             if let id = accepted.direct, current.automatic?.id == id { automatic = current.automatic }
         } else if request == .fill && !ctx.prompt.setup {
             guard let matches = await find(ctx), !Task.isCancelled else { return }
-            guard !matches.rows.isEmpty else { return notFound(ctx) }
-            automatic = matches.automatic
+            if matches.rows.isEmpty {
+                guard ctx.hasCodeField, !LocalAccounts.shared.accounts.isEmpty ||
+                        !choices(ctx, request: .search).rows.isEmpty || !Sources.shared.hasSource else {
+                    return notFound(ctx)
+                }
+                // A failed match only expands the choices. It never gives
+                // another account permission to fill automatically.
+                pickerRequest = .search
+            } else { automatic = matches.automatic }
         }
         if let automatic, target != nil {
             pick = automatic
             picked = false
         } else {
             Pill.shared.hide()
-            let options = choices(ctx, request: request)
-            let mayScan = ctx.pid != getpid() && (!ctx.isBrowser || ctx.pageURL != nil)
-            if request != .authenticators { LocalInbox.shared.check(ctx) }
-            defer { if !Task.isCancelled { LocalInbox.shared.stop() } }
+            let options = choices(ctx, request: pickerRequest)
+            let mayScan = pickerRequest != .copy && ctx.pid != getpid() && (!ctx.isBrowser || ctx.pageURL != nil)
+            let readInbox = pickerRequest != .authenticators && pickerRequest != .copy
+            if readInbox { LocalInbox.shared.check(ctx) }
+            // While the picker is open for a generic OTP field, keep the same
+            // bounded Gmail refresh as a lookup. Don't poll for its whole lifetime.
+            var boost: Task<Void, Never>?
+            if pickerRequest == .search && ctx.hint == .unknown && ctx.hasCodeField &&
+                Email.shared.setLookupActive(true) {
+                boost = Task {
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    Email.shared.setLookupActive(false)
+                }
+            }
+            defer {
+                boost?.cancel()
+                if !Task.isCancelled {
+                    if boost != nil { Email.shared.setLookupActive(false) }
+                    LocalInbox.shared.stop()
+                }
+            }
             guard let selected = await AccountPicker.shared.pick(options.rows, destination: target,
-                    anchor: ctx.anchor, title: options.title, canScan: mayScan, notice: options.notice,
-                    copyHint: target == nil ? copyReason(ctx)?.short : nil,
-                    updates: { self.choices(ctx, request: request) }) else { return }
+                    anchor: ctx.anchor, title: options.title, waiting: options.waiting != nil,
+                    canScan: mayScan, notice: options.notice,
+                    copyHint: target == nil ? (ctx.pid == getpid() ? "Copy a code" : copyReason(ctx)?.short) : nil,
+                    updates: { self.choices(ctx, request: pickerRequest) }) else { return }
             pick = selected
             picked = true
             await Task.yield()
@@ -423,7 +485,7 @@ import AppKit
 
     private func enroll(_ ctx: FrontContext) async {
         guard inFront(ctx), !ctx.isBrowser || ctx.pageURL != nil else {
-            return settings("Use Paste QR in Settings for this window.")
+            return settings("In Settings, choose Import → Paste QR or link.")
         }
         Pill.shared.show("Scanning QR", .working, seconds: nil, near: ctx.anchor, buttons: [
             .init(title: "Cancel", dismisses: true) { self.cancel() }
@@ -479,7 +541,7 @@ import AppKit
             guard authorized, !Task.isCancelled, let account = LocalAccounts.shared.lookup(id),
                   await waitForRollover(account.remaining()), LocalAccounts.shared.lookup(id) == account else { return }
             let now = Date()
-            guard Paste.copy(account.code(at: now), expires: now.addingTimeInterval(account.remaining(at: now))) else {
+            guard Paste.copy(account.code(at: now), board: board, expires: now.addingTimeInterval(account.remaining(at: now))) else {
                 return Pill.shared.show("Couldn’t copy this code.", .warning)
             }
             Pill.shared.show("Copied. Press ⌘V.", .done)
@@ -488,7 +550,9 @@ import AppKit
 
     private func waitForRollover(_ remaining: Double, near anchor: CGRect? = nil) async -> Bool {
         guard remaining > 0, remaining < 5 else { return !Task.isCancelled }
-        fetching(near: anchor)
+        Pill.shared.show("Waiting for a fresh code", .working, seconds: nil, near: anchor, buttons: [
+            .init(title: "Cancel", dismisses: true) { self.cancel() }
+        ])
         do { try await Task.sleep(nanoseconds: UInt64((remaining + 0.05) * 1e9)) } catch { return false }
         return !Task.isCancelled
     }
@@ -507,7 +571,7 @@ import AppKit
         var reason = copyReason(ctx)
         if ctx.prompt.valueForField(code) == nil { reason = .length }
         if reason == nil && !pick.permitsFill { reason = .mismatch }
-        let result = await Paste.paste(code, into: ctx, copyOnly: reason != nil, expires: deadline)
+        let result = await Paste.paste(code, into: ctx, copyOnly: reason != nil, board: board, expires: deadline)
         guard !Task.isCancelled else { return }
         switch result {
         case .expired: return expired()
@@ -523,18 +587,22 @@ import AppKit
         }
         let fallback = reason.map { " • \($0)" } ?? ""
         Log.write("fill \(pick.kind)\(picked ? " picked" : "") • screen \(contextTime) ms • \(result) at \(elapsed()) ms" + fallback)
-        if pick.kind == .message, result == .pasted || (result == .copied && Paste.owns(code)) {
+        if pick.kind == .message, result == .pasted || (result == .copied && Paste.owns(code, board: board)) {
             CodeStore.shared.markUsed(code, id: pick.id)
         }
         guard let reason else {
             Pill.shared.show("Code filled", .done, seconds: 1.15, near: ctx.anchor)
             return
         }
+        if picked && result == .copied && reason != .paste {
+            Pill.shared.show("Copied. Press ⌘V.", .done, seconds: 1.8, near: ctx.anchor)
+            return
+        }
         guard ctx.stillHere() else { return Pill.shared.hide() }
         guard deadline > Date() else { return expired() }
         Pill.shared.hide()
         FillFallback.shared.show(code, reason: reason.rawValue, unconfirmed: result == .unconfirmed,
-                                 expires: deadline, context: ctx, name: pick.title,
+                                 expires: deadline, context: ctx, board: board, name: pick.title,
                                  search: { self.trigger(.search) }) {
             if pick.kind == .message { CodeStore.shared.markUsed(code, id: pick.id) }
         }
@@ -545,7 +613,7 @@ import AppKit
         guard task == nil, !InlineOffer.shared.visible, !FillFallback.shared.visible else { return }
         if Date().timeIntervalSince(code.at) < 30 { checkArrival(code.id) }
         guard UserDefaults.standard.bool(forKey: "autoCopy") else { return }
-        guard Paste.copy(code.code, watchForUse: code.id) else { return }
+        guard Paste.copy(code.code, watchForUse: code.id, board: board) else { return }
         if !Pill.shared.awaitingRetry && !suggesting {
             let source = code.from.count <= 20 ? "your \(code.from) code" : "your code"
             Pill.shared.show("Copied \(source). Press ⌘V.", .info)

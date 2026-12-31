@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p .build/Brands
 cp Resources/Brands/* .build/Brands/
+cp Resources/Codes.png .build/Codes.png
 files=()
 for file in Sources/Codes/*.swift; do
     if [[ "$file" != */main.swift ]]; then files+=("$file"); fi

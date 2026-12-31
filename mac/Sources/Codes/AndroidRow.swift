@@ -9,7 +9,7 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "smartphone").font(.system(size: 17)).foregroundStyle(Color.accentColor).frame(width: 22)
+                Image(systemName: "smartphone").font(.system(size: 17)).foregroundStyle(CodesBrand.accent).frame(width: 22)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Android").font(.headline)
                     Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -113,8 +113,7 @@ import SwiftUI
                 return share.nearbyEnabled ? "Bluetooth ready. Tap Test connection on your phone." :
                     "Choose SMS, WhatsApp or Telegram in Codes Share."
             }
-            return share.usb.available ? "SMS, WhatsApp and Telegram codes." :
-                "Install Codes Share on Android 12+."
+            return "SMS, WhatsApp and Telegram codes."
         case .scanning: return "Checking USB…"
         case .missing: return "Connect your phone with a USB data cable. On Android 12+, enable USB debugging in Developer options."
         case .unauthorized: return "Unlock your phone and approve USB debugging for this Mac. Only approve a Mac you trust."
@@ -147,22 +146,46 @@ import SwiftUI
     @ObservedObject var share: ShareLink
     @Environment(\.dismiss) private var dismiss
 
+    // This first QR is a public GitHub download, with no pairing secrets.
+    // Don't start the short-lived invitation while the phone is installing.
+    static let download = (Bundle.main.object(forInfoDictionaryKey: "CodesShareDownload") as? String)
+        ?? "https://github.com/devvMuhammad/autofill-codes/releases"
+    private static let downloadImage = PairInvite.render(download)
+
     var body: some View {
         VStack(spacing:16) {
             switch share.phase {
             case .idle:
-                symbol("qrcode.viewfinder")
-                Text("Pair with a QR code").font(.title2.bold())
-                Text("Install CodesShare.apk on Android 12+ for SMS, WhatsApp and Telegram codes. Bluetooth can stay off, even on campus Wi-Fi.")
-                Text("This enables internet sharing. Codes keeps a connection open while receiving. The Cloudflare relay can see IP addresses and timing. Only your paired devices can read the codes.")
-                    .foregroundStyle(.secondary)
+                Text("Connect your Android phone").font(.title2.bold())
+                if let image = Self.downloadImage {
+                    VStack(spacing: 8) {
+                        Text("1. Get Codes Share").font(.headline)
+                        Text("Scan with your phone’s Camera to download the app from GitHub. Requires Android 12+.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        let side = CGFloat(image.width * 3 / 8)
+                        Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                            .frame(width: side, height: side)
+                            .padding(4).background(.white, in: RoundedRectangle(cornerRadius: 9))
+                            .accessibilityLabel("Download Codes Share for Android from GitHub")
+                        if let url = URL(string: Self.download) {
+                            Link("Download for Android ↗", destination: url).font(.callout)
+                        }
+                    }.padding(12)
+                    .background(CodesBrand.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                }
+                VStack(spacing: 5) {
+                    Text("2. Open Codes Share").font(.headline)
+                    Text("Tap Scan QR code on your phone. Then show the pairing QR below.")
+                }
+                Text("Pairing enables internet sharing, even on different networks. Codes are end-to-end encrypted. The Cloudflare relay can see IP addresses and timing.")
+                    .font(.callout).foregroundStyle(.secondary)
                 if share.paired {
                     Text("Your current phone stays paired until you confirm the match.").font(.callout.bold())
                 }
             case .approval:
                 Text("Scan with Codes Share").font(.title2.bold())
                 if let invite = share.invite, let cg = invite.image() {
-                    Text("Tap Scan QR code on your Android phone. Keep this code private.")
+                    Text("In the app, tap Scan QR code and then Connect. Keep this code private.")
                     Image(decorative:cg,scale:1).interpolation(.none).resizable()
                         .frame(width:CGFloat(cg.width * 3 / 8),height:CGFloat(cg.height * 3 / 8))
                         .background(Color.white).padding(5).background(.white,in:RoundedRectangle(cornerRadius:10))
@@ -184,7 +207,13 @@ import SwiftUI
             case .success:
                 symbol("checkmark.circle.fill")
                 Text("Your phone is paired").font(.title2.bold())
-                Text("Choose your code sources in Codes Share. Tap Test connection to check the link.")
+                Text("Turn on SMS, WhatsApp or Telegram in Codes Share. Then press \(Hotkey.shared.current.label) in a verification field on this Mac.")
+                if share.tested, let route = share.lastTest {
+                    Label("Tested over " + route.rawValue, systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(CodesBrand.accent)
+                } else {
+                    Text("Tap Test connection on your phone to check the link.").foregroundStyle(.secondary)
+                }
             case .error(let message):
                 symbol("exclamationmark.triangle")
                 Text("Pairing stopped").font(.title2.bold())
@@ -199,7 +228,8 @@ import SwiftUI
                     Button("Cancel") { share.cancelSetup(); dismiss() }.keyboardShortcut(.cancelAction)
                     switch share.phase {
                     case .idle, .error:
-                        Button("Show QR Code") { share.beginQR() }.buttonStyle(.borderedProminent)
+                        Button("Show pairing QR") { share.beginQR() }.buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
                     case .confirm:
                         Button("They match") { share.acceptMatch() }.buttonStyle(.borderedProminent)
                     default: EmptyView()
@@ -218,6 +248,6 @@ import SwiftUI
     }
 
     private func symbol(_ name: String) -> some View {
-        Image(systemName:name).font(.system(size:38)).foregroundStyle(Color.accentColor)
+        Image(systemName:name).font(.system(size:38)).foregroundStyle(CodesBrand.accent)
     }
 }

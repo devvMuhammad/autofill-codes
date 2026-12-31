@@ -1,67 +1,65 @@
-Codes  •  Beta
+Codes  •  Quick start
 macOS 13 or later  ·  Apple silicon and Intel  ·  Optional Android 12+
 
-Try it in a minute
+1. Unzip the Mac download and open Codes.app. Choose Install & Open.
+   Codes lives in the menu bar. Click the C with three dots to reopen
+   Settings. To have it ready after a restart, select Open at login.
 
-1. Move Codes.app into Applications and open it. Look for the key in the
-   menu bar. The official Codes 0.9.0 beta 1 download is signed with
-   Developer ID and notarized by Apple. Local builds may use another
-   signature. Open only copies you trust.
+2. Try the shortcut shown in Settings. It starts as Option + Command + C
+   if available. Click the keycaps to change it. With no source connected,
+   choose Try a sample, type vpn and press Return. The result appears in
+   Settings and leaves your accounts and clipboard alone.
 
-   Updating from 0.8.3 beta 2? Choose Settings → Advanced → Install
-   update… and select the extracted Codes.app. For a development build
-   or 0.8.3 beta 1, quit Codes and replace it in Finder. If prompted,
-   choose Settings → Unlock and check Accessibility access.
+3. Add a source. You can try your shortcut right after importing. In
+   Settings it opens the picker. Search by site or account, then press
+   Return to copy. Paste with Command + V.
 
-2. Choose Settings → Try picker. Type vpn, press Return, and look for the
-   sample result in Settings. Try the arrow keys, the clock and shield,
-   or press Esc to dismiss. Samples stay separate from your accounts.
-
-3. For real fills, enable Automatic paste in Settings and allow macOS
-   Accessibility access. Choose your own source below. Use a test account
-   first. Keep setup keys and verification codes private.
-
-4. Put the cursor in a verification field and press Option + Command + C.
-   You can change this shortcut in Settings. One verified match fills
-   directly. If several fit, choose one in the picker. If the field rejects
-   paste, check the field before using the code shown.
-
-   Press once. Pressing again while Fetching cancels the lookup.
-   Gmail checks can take up to eight seconds. If you see Not found,
-   choose Try again. If a row appears beside the empty field, press
-   Tab or click it to fill or review. Esc dismisses it.
+4. For one-press fills, click Allow access and turn on Codes in macOS
+   Accessibility. Automatic paste starts on. Click a verification field
+   and press your shortcut. A single verified match fills right away.
+   If several fit, use the arrows and Return to choose. If Codes can’t
+   verify the field or account, check the picker for the copy action.
 
 Choose a source
 
-• Apple Mail or Messages — Enable it under On this Mac. Keep Mail running.
-  macOS may ask for Automation for Mail or Full Disk Access for Messages.
-  Enable only the sources you want.
-• Email — Add an IMAP inbox with an app password.
-• Authenticator — Import a Google Authenticator export, add a setup key
-  or use the QR button on a setup page. Codes are generated on the Mac.
-• Android (optional) — For SMS, WhatsApp or Telegram, install the separate
-  Codes Share APK on your phone. The combined beta includes it in Android.
-  In Mac Settings, choose Android → Pair with QR Code → Show QR Code.
-  In Codes Share, tap Scan QR code. Check the Mac name and tap Connect.
-  Confirm on the Mac only if all eight characters match. The QR expires
-  in 90 seconds. Choose sources and tap Test connection. Hidden previews
-  may require manual sharing. SMS website matching is optional.
+• Authenticator → Import. Scan a Google Authenticator export, paste a QR
+  image or link, open a saved image or enter a setup key. Choose Open
+  picker when you finish. Authenticator codes work offline.
+• Email → Add. Use an app password for Gmail or another IMAP inbox.
+• On this Mac → Apple Mail or Messages. Keep Mail open. macOS may ask
+  for Automation for Mail or Full Disk Access for Messages.
+• Android → Pair with QR Code. Use the phone’s regular camera to get
+  Codes Share from GitHub. If it’s already installed, skip this QR.
 
-  QR pairing enables internet sharing and works on isolated Wi-Fi.
-  Keep both devices online and the Mac awake. The phone can use mobile
-  data. The Cloudflare relay can see IP addresses and activity. Offers
-  and codes stay encrypted between your devices.
+Pair your Android phone
 
-  For local-only pairing, open the Android ⋯ menu in Mac Settings,
-  choose Bluetooth or Wi-Fi and use the same option on your phone.
-  Already paired locally? Enable Internet on the Mac and choose
-  Connections → Enable internet on the phone while connected locally.
+1. Open Codes Share and tap Scan QR code. On the Mac, click Show pairing
+   QR. Scan this new, private QR in Codes Share within 90 seconds.
+2. Check the Mac name and tap Connect. Choose They match on the Mac
+   only if all eight characters agree. The phone checks the connection.
+3. Turn on the sources you want in Codes Share. SMS, WhatsApp and
+   Telegram start off. Hidden previews may require manual sharing.
+   Request a new code, then use your shortcut in the field on your Mac.
 
-Codes never presses Return to submit a website form. A site may submit
-on its own. Single-field fills can put the code on the local clipboard
-for up to a minute. Anyone using your unlocked Mac can access your codes.
+QR pairing works across networks. Keep both devices online and the Mac
+awake. Your phone can use mobile data and Bluetooth can stay off. Offers
+and codes are encrypted end to end. The relay can see IP addresses and
+timing. For local-only pairing, open the Android ⋯ menu in Mac Settings
+and choose Bluetooth or Wi-Fi. Select the same method on your phone.
+
+If something goes wrong
+
+• Press Esc to dismiss. Pressing the shortcut again while Fetching
+  cancels a lookup. Gmail can take up to eight seconds. After Not found,
+  choose Try again. For a late suggestion, click the row or press Tab.
+• If a field rejects paste, check what the site accepted before pasting
+  manually. Codes never submits a form. A site may submit on its own.
+• To update, open the newer, unzipped Codes.app and choose Update & Open.
+  On Android, install the newer APK over Codes Share to keep your pairing.
+
+Anyone using your unlocked Mac can access your codes. A single-field
+fill can put a code on the local clipboard for up to a minute.
 
 Report problems at https://github.com/devvMuhammad/autofill-codes/issues
-Include the macOS version, app or browser, the type of code,
-what you expected and the status you saw. Leave out codes, QR images,
-messages, account names and sign-in links.
+Include the macOS version, app or browser, source and status you saw.
+Leave out codes, QR images, messages, account names and sign-in links.

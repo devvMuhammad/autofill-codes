@@ -15,6 +15,13 @@ struct Choices {
     var waiting: String?
     var title = "Choose a code"
     var notice: String?
+
+    mutating func showAllCodes() {
+        automatic = nil
+        title = "All codes"
+        waiting = nil
+        for index in rows.indices { rows[index].secondary = false }
+    }
 }
 
 enum Routing {

@@ -211,6 +211,7 @@ import SwiftUI
     for (name, title, rows) in [
         ("picker","Choose a code",[message,sms,vpn,auth]),
         ("filtered","Choose a code",[message,sms,vpn,auth]),
+        ("copy","All codes",[auth,vpn]),
         ("accounts","Choose a code",[message,sms,vpn,auth]),
         ("mixed","Choose a code",[message,auth,phone,other]),
         ("link","Review sign-in link",[link]),
@@ -218,9 +219,13 @@ import SwiftUI
         ("review","Open sign-in link?",[review]),
         ("personal","Choose a code",[custom])
     ] {
-        let list = AccountList(rows, destination:name == "review" ? "work@example.org" : name == "personal" ? "login.example.org" : "github.com",
-                               title:title, waiting:name == "waiting", canScan:name != "review" && name != "personal")
-        list.tip = FieldPointer(x: 44, atTop: name != "personal")
+        let copying = name == "copy"
+        let destination = name == "review" ? "work@example.org" : name == "personal" ? "login.example.org" : "github.com"
+        let list = AccountList(rows, destination: copying ? nil : destination,
+                               title:title, waiting:name == "waiting", canScan: !copying && name != "review" && name != "personal",
+                               copyHint: copying ? "Copy a code" : nil)
+        if !copying { list.tip = FieldPointer(x: 44, atTop: name != "personal") }
+        let height = list.height + (copying ? 0 : FieldPointer.height)
         if name == "filtered" {
             let before = list.height
             list.query = "vpn"
@@ -233,7 +238,7 @@ import SwiftUI
             check("recent tab returns to sources", list.rows == [message,sms,vpn,auth])
             list.switchTo(.authenticator)
         }
-        let panel = AccountPanel(contentRect: NSRect(x:0,y:0,width:AccountList.width,height:list.height + FieldPointer.height),
+        let panel = AccountPanel(contentRect: NSRect(x:0,y:0,width:AccountList.width,height:height),
                                  styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         let view = NSHostingView(rootView: AccountPickerView(list:list))
         panel.contentView = view
@@ -241,7 +246,7 @@ import SwiftUI
             panel.appearance = NSAppearance(named: look)
             RunLoop.main.run(until: Date().addingTimeInterval(0.13))
             view.layoutSubtreeIfNeeded()
-            check("fits " + name, view.fittingSize == NSSize(width:AccountList.width, height:list.height + FieldPointer.height))
+            check("fits " + name, view.fittingSize == NSSize(width:AccountList.width, height:height))
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             let file = URL(fileURLWithPath: ".build/inline-\(name)-\(style).png")

@@ -57,6 +57,14 @@ def assert_switch(label, value):
     click(label, "Code sources", checked=value, inspect=True)
 
 
+def enable_test_sms():
+    click("SMS", "Code sources", checked=False)
+    click("Continue", "new SMS messages")
+    if "RECEIVE_SMS: granted=true" not in emulator("shell", "dumpsys", "package", "app.codes.share"):
+        click("Allow", "SMS", system=True)
+    assert_switch("SMS", True)
+
+
 def check_route_selection():
     """Run the same action with a valid local peer and a stale address."""
     if "tcp:47853 tcp:47854" not in emulator("reverse", "--list"):
@@ -130,7 +138,8 @@ def settings_checks():
         else:
             raise RuntimeError(source + " permission screen unavailable")
         emulator("shell", "input", "keyevent", "KEYCODE_BACK")
-        click(source, "Permission needed", checked=False, inspect=True)
+        click(source, "Review access below", checked=False, inspect=True)
+        click(None, "Tap to review access")
         print(source, "notification permission UI PASS")
     click("Share a code manually", "Code sources")
     click("Got it", "Select just the code")
@@ -197,12 +206,15 @@ def choose_qr_image(path):
 qr = "--qr" in sys.argv
 scene = "--virtual-scene" in sys.argv
 cold = "--cold" in sys.argv
-if (scene or cold) and not qr:
-    raise RuntimeError("The virtual camera and cold start checks require --qr.")
+upgrade = "--upgrade" in sys.argv
+if (scene or cold or upgrade) and not qr:
+    raise RuntimeError("Camera, cold start and upgrade checks require --qr.")
 if emulator("shell", "getprop", "ro.kernel.qemu").strip() != "1":
     raise RuntimeError("The test requires an Android emulator.")
 if qr and emulator("emu", "avd", "name").splitlines()[0] != "CodesEdge":
     raise RuntimeError("QR testing requires a disposable AVD named CodesEdge.")
+if upgrade and "versionName=1.9.0" not in emulator("shell", "dumpsys", "package", "app.codes.share"):
+    raise RuntimeError("Install Codes Share 1.9.0 on CodesEdge before the upgrade check.")
 emulator("shell", "am", "force-stop", "app.codes.share")
 emulator("shell", "input", "keyevent", "KEYCODE_WAKEUP")
 emulator("shell", "wm", "dismiss-keyguard")
@@ -294,7 +306,22 @@ try:
             break
     else:
         raise RuntimeError("Pairing failed before confirmation.")
-    click("Choose sources", "Connected")
+    if upgrade:
+        click("Choose sources", "Connected")
+        enable_test_sms()
+        apk = os.environ.get("TEST_APK", "../share/.build/CodesShare.apk")
+        if "Success" not in emulator("install", "--no-incremental", "-r", apk):
+            raise RuntimeError("APK upgrade failed")
+        emulator("shell", "am", "start", "-W", "-n", "app.codes.share/.ShareActivity", "-a", "android.intent.action.MAIN")
+        assert_switch("SMS", True)
+        click(None, "1 source on")
+        print("Saved Mac and SMS choice survived APK upgrade", flush=True)
+    else:
+        click(None, "Turn on a source")
+        assert_switch("SMS", False)
+    if qr and not upgrade:
+        click(None, "Connected via internet")
+        print("Saved internet connection automatically verified after pairing", flush=True)
     if not qr:
         click("Test connection", "Code sources")
         click(None, "Connected via USB")
@@ -307,14 +334,14 @@ try:
         else:
             raise RuntimeError("The test endpoint did not start.")
         if qr:
-            assert_switch("SMS", False)
+            assert_switch("SMS", upgrade)
             if cold:
                 # The pairing and encrypted ticket must survive a fresh app
                 # process. Launch once to clear Android's force-stopped state.
                 emulator("shell", "am", "force-stop", "app.codes.share")
                 emulator("shell", "am", "start", "-W", "-n", "app.codes.share/.ShareActivity",
                          "-a", "android.intent.action.MAIN")
-                assert_switch("SMS", False)
+                assert_switch("SMS", upgrade)
                 print("Saved QR pairing restored after relaunch", flush=True)
             click("Test connection", "Code sources")
         else:
@@ -330,11 +357,10 @@ try:
     click("Send code", "123456")
     if internet:
         click("Done", "Sent to your Mac")
-        click("SMS", "Code sources", checked=False)
-        click("Continue", "new SMS messages")
-        if "RECEIVE_SMS: granted=true" not in emulator("shell", "dumpsys", "package", "app.codes.share"):
-            click("Allow", "SMS", system=True)
+        if not upgrade:
+            enable_test_sms()
         assert_switch("SMS", True)
+        click(None, "1 source on")
         emulator("shell", "input", "keyevent", "KEYCODE_HOME")
         if cold:
             emulator("shell", "input", "keyevent", "KEYCODE_SLEEP")
@@ -394,11 +420,7 @@ try:
              "-a", "android.intent.action.SEND", "-t", "text/plain", "--es", "android.intent.extra.TEXT", "Hg2-L91")
     click("Send code", "Hg2-L91")
     click("Done", "Sent to your Mac")
-    click("SMS", "Code sources", checked=False)
-    click("Continue", "new SMS messages")
-    if "RECEIVE_SMS: granted=true" not in emulator("shell", "dumpsys", "package", "app.codes.share"):
-        click("Allow", "SMS", system=True)
-    assert_switch("SMS", True)
+    enable_test_sms()
     emulator("shell", "input", "keyevent", "KEYCODE_HOME")
     # The same template must require manual selection before opting in.
     emulator("emu", "sms", "send", "15551234567", r"Your verification code is 074921.\n@login.example.org #074921")

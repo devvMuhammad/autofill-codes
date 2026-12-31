@@ -94,6 +94,11 @@ final class Sources: ObservableObject {
     @Published private(set) var state: CredentialCache.State = .unread
     @Published var saveError = false
 
+    var hasSource: Bool {
+        !LocalAccounts.shared.accounts.isEmpty || !Email.shared.accounts.isEmpty ||
+        !LocalInbox.shared.enabled.isEmpty || ShareLink.shared.paired
+    }
+
     func connect(interactive: Bool = false) {
         state = Keychain.load(interactive: interactive)
         saveError = false

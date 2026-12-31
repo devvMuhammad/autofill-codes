@@ -62,7 +62,7 @@ private struct PillMark: View {
         case .noField: symbol("character.cursor.ibeam", Color(red: 0.68, green: 0.80, blue: 1))
         case .warning: symbol("exclamationmark.circle.fill", .orange)
         case .failed: symbol("xmark.circle.fill", .red)
-        case .info: symbol("key.fill", Color(red: 0.72, green: 0.78, blue: 1))
+        case .info: CodesMark()
         }
     }
 
@@ -227,7 +227,7 @@ struct PillView: View {
     private var size = CGSize.zero
     var awaitingRetry: Bool { kind == .missing }
     var isFetching: Bool { kind == .fetching }
-    var belongsToPage: Bool { isFetching || awaitingRetry || kind == .noField }
+    var belongsToPage: Bool { isFetching || awaitingRetry || kind == .noField || kind == .working }
 
     func prepare() {
         // Pay SwiftUI's first layout cost away from the shortcut.
@@ -238,14 +238,14 @@ struct PillView: View {
         host.rootView = PillView(model: PillModel())
     }
 
-    func fetching(near anchor: CGRect? = nil, cancel: @escaping () -> Void) {
+    func fetching(near anchor: CGRect? = nil, search: (() -> Void)? = nil, cancel: @escaping () -> Void) {
         if isFetching {
             position(near: anchor)
             return
         }
-        show("Fetching", .fetching, seconds: nil, near: anchor, buttons: [
-            .init(title: "Cancel", dismisses: true, action: cancel)
-        ])
+        var actions = [PillModel.Button(title: "Cancel", dismisses: true, action: cancel)]
+        if let search { actions.append(.init(title: "Search codes", style: .search, action: search)) }
+        show("Fetching", .fetching, seconds: nil, near: anchor, buttons: actions)
     }
 
     func notFound(near anchor: CGRect?, retry: @escaping () -> Void, search: @escaping () -> Void,

@@ -79,7 +79,7 @@ struct PickerAccount: Identifiable, Equatable {
     var standard: Bool { !reviewing && !enrolling }
     var heading: String {
         if section == .authenticator { return "Authenticator" }
-        if showAll { return "All codes" }
+        if showAll || title == "All codes" { return "All codes" }
         if waiting && rows.isEmpty { return title }
         if title == "Review sign-in link" || title == "Set up an authenticator" { return title }
         return "Recent"
@@ -88,6 +88,7 @@ struct PickerAccount: Identifiable, Equatable {
     private var searchIndex: [String]?
     let destination: String?
     let copyHint: String?
+    let canRequestAccess: Bool
     let canScan: Bool
     @Published private(set) var title: String
     @Published private(set) var waiting: Bool
@@ -134,6 +135,7 @@ struct PickerAccount: Identifiable, Equatable {
         self.canScan = canScan
         self.destination = destination
         self.copyHint = copyHint
+        canRequestAccess = destination == nil && copyHint != nil && Paste.automaticEnabled() && !Paste.accessGranted
         self.maxHeight = maxHeight
         if let item = initial.first, item.kind == .approveLink {
             let lines = (item.name.utf8.count / 43) + (item.subtitle.utf8.count / 43)
@@ -200,7 +202,7 @@ struct PickerAccount: Identifiable, Equatable {
     }
 
     func switchTo(_ next: Section) {
-        guard standard, next != section else { return }
+        guard standard, title != "Authenticator", next != section else { return }
         interacted = true
         section = next
         showAll = false
@@ -400,9 +402,18 @@ private struct LifetimePie: View {
                 .font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.78))
                 .fixedSize()
             if list.standard, let text = list.destination ?? list.copyHint {
-                Text("·  " + text).lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(.white.opacity(0.64)).font(.system(size: 12))
-                    .help(text)
+                if list.canRequestAccess {
+                    Button("Allow automatic paste…") {
+                        list.choose?(nil)
+                        SettingsWindow.shared.show(requestPaste: true)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(CodesBrand.mint).font(.system(size: 12))
+                    .focusable(false).help("Open the macOS Accessibility prompt")
+                } else {
+                    Text("·  " + text).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.white.opacity(0.64)).font(.system(size: 12))
+                        .help(text)
+                }
             }
             Spacer(minLength: 2)
             InlineClose { list.choose?(nil) }
@@ -485,7 +496,8 @@ private struct LifetimePie: View {
                 LazyVStack(spacing: 6) {
                     ForEach(list.rows) { item in
                         Button { list.accept(item) } label: {
-                            AccountRow(item: item, active: list.selected == item.id, showBrand: list.section == .authenticator)
+                            AccountRow(item: item, active: list.selected == item.id,
+                                       showBrand: list.section == .authenticator || list.heading == "All codes")
                         }
                         .buttonStyle(.plain).focusable(false).id(item.id)
                         .onContinuousHover { phase in
@@ -502,17 +514,20 @@ private struct LifetimePie: View {
         }
     }
 
-    private func section(_ mode: AccountList.Section, _ icon: String, _ label: String) -> some View {
+    private func section(_ mode: AccountList.Section, _ icon: String, _ label: String, title: String) -> some View {
         let active = list.section == mode
         return Button {
             list.switchTo(mode)
             searching = true
         } label: {
-            Image(systemName: icon).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(active ? 1 : 0.68))
-                .frame(width: 27, height: 27)
-                .background(.white.opacity(active ? 0.16 : 0), in: Circle())
-                .contentShape(Circle())
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium))
+                if !list.associating { Text(title).fixedSize() }
+            }
+            .padding(.horizontal, 7).frame(minWidth: 27, minHeight: 27)
+            .foregroundStyle(.white.opacity(active ? 1 : 0.68))
+            .background(.white.opacity(active ? 0.16 : 0), in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain).focusable(false).help(label)
         .accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected : [])
@@ -526,8 +541,10 @@ private struct LifetimePie: View {
     private var footer: some View {
         HStack(spacing: 4) {
             if list.standard {
-                section(.recent, "clock", "Recent (⌘1)")
-                section(.authenticator, "checkmark.shield", "Authenticator (⌘2)")
+                if list.title != "Authenticator" {
+                    section(.recent, "clock", "Recent and suggested codes (⌘1)", title: list.title == "All codes" ? "All" : "Recent")
+                    section(.authenticator, "checkmark.shield", "Authenticator (⌘2)", title: "Auth")
+                }
                 if list.canScan && !list.associating {
                     Button { list.choose?(.scan) } label: {
                         Image(systemName: "qrcode.viewfinder").font(.system(size: 14, weight: .medium))

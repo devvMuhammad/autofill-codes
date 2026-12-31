@@ -2,7 +2,10 @@
 # Adapted from Bridge’s mac/make-app.sh. See NOTICE and LICENSE.bridge.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="${VERSION:-0.9.0}"
+VERSION="${VERSION:-0.10.0}"
+release_tag="${RELEASE_TAG:-v$VERSION-beta.1}"
+phone_version=$(xmllint --xpath 'string(/*/@*[local-name()="versionName"])' ../share/AndroidManifest.xml)
+[[ "$release_tag" =~ ^v[0-9A-Za-z.-]+$ && "$phone_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 case "${1:-}" in
     --beta) beta=1 ;;
     "") beta=0 ;;
@@ -42,7 +45,23 @@ else
     swift build -c release
     cp .build/release/Codes "$APP/Contents/MacOS/Codes"
 fi
-cp -R Resources/Brands "$APP/Contents/Resources/"
+resources="$APP/Contents/Resources"
+cp -R Resources/Brands "$resources/"
+cp ../docs/beta.txt "$resources/Quick Start.txt"
+mkdir "$resources/Acknowledgements"
+cp ../NOTICE ../LICENSE.bridge "$resources/Acknowledgements/"
+cp ../share/NOTICE "$resources/Acknowledgements/Android.txt"
+icons="$staging/Codes.iconset"
+mkdir "$icons"
+for points in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [[ $scale == 2 ]]; then suffix=@2x; fi
+        size=$((points * scale))
+        sips -z "$size" "$size" Resources/Codes.png --out "$icons/icon_${points}x${points}$suffix.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$resources/Codes.icns"
 ../share/transport.sh darwin-aarch64 darwin-x86_64
 transport=../share/.build/transport/v0.40.3
 xcrun lipo -create "$transport/darwin-aarch64" "$transport/darwin-x86_64" -output "$APP/Contents/MacOS/CodesTransport"
@@ -66,6 +85,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Codes</string>
     <key>CFBundleIdentifier</key><string>com.codes.mac</string>
     <key>CFBundleExecutable</key><string>Codes</string>
+    <key>CFBundleIconFile</key><string>Codes.icns</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>CodesShareDownload</key>
+    <string>https://github.com/devvMuhammad/autofill-codes/releases/download/$release_tag/CodesShare-$phone_version.apk</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>
@@ -87,37 +110,7 @@ PLIST
 sign --force --sign "$SIGN_ID" --identifier com.codes.mac "$APP"
 codesign --verify --strict --deep --all-architectures "$APP"
 if (( beta )); then
-    mac_folder="Codes-$VERSION-macOS"
-    phone_version=$(xmllint --xpath 'string(/*/@*[local-name()="versionName"])' ../share/AndroidManifest.xml)
-    [[ "$phone_version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "Invalid Android version" >&2; exit 1; }
-    phone_file="CodesShare-$phone_version.apk"
-    package="$staging/$mac_folder"
-    mkdir -p "$package/Acknowledgements"
-    mv "$APP" "$package/Codes.app"
-    cp ../docs/beta.txt "$package/START HERE.txt"
-    cp ../NOTICE ../LICENSE.bridge ../LICENSE.dumbpipe Resources/Brands/SOURCES.txt "$package/Acknowledgements/"
-    cp ../share/NOTICE "$package/Acknowledgements/Android.txt"
-    # Keep the Mac download independent of the optional Android companion.
-    ditto -c -k --norsrc --keepParent "$package" "$staging/Mac.zip"
-    ditto -x -k "$staging/Mac.zip" "$staging/verify"
-    codesign --verify --strict --deep --all-architectures "$staging/verify/$mac_folder/Codes.app"
-    cp ../share/.build/CodesShare.apk "$staging/$phone_file"
-
-    folder="Codes-$VERSION-Beta"
-    mv "$package" "$staging/$folder"
-    package="$staging/$folder"
-    mkdir "$package/Android"
-    cp "$staging/$phone_file" "$package/Android/CodesShare.apk"
-    archive="build/$folder.zip"
-    ditto -c -k --norsrc --keepParent "$package" "$staging/Beta.zip"
-    ditto -x -k "$staging/Beta.zip" "$staging/verify"
-    codesign --verify --strict --deep --all-architectures "$staging/verify/$folder/Codes.app"
-    cmp ../share/.build/CodesShare.apk "$staging/verify/$folder/Android/CodesShare.apk"
-    mv "$staging/Beta.zip" "$archive"
-    mv "$staging/Mac.zip" "build/$mac_folder.zip"
-    mv "$staging/$phone_file" "build/$phone_file"
-    (cd build && shasum -a 256 "$folder.zip" > "$folder.zip.sha256")
-    echo "Built build/$mac_folder.zip, build/$phone_file and $archive"
+    ./package-beta.sh "$APP" ../share/.build/CodesShare.apk build
     exit 0
 fi
 for existing in "$HOME/Applications/Codes.app" build/Codes.app; do

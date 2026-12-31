@@ -130,9 +130,8 @@ final class DeviceArt extends View {
         } else if (compact) {
             path.moveTo(27,65); path.lineTo(32,70); path.lineTo(43,59);
         } else {
-            path.addCircle(40,65,5,Path.Direction.CW);
-            path.moveTo(35,65); path.lineTo(25,65); path.lineTo(25,68);
-            path.moveTo(30,65); path.lineTo(30,68);
+            path.addArc(25,55,45,75,45,270);
+            for (float x=34; x<46; x+=5.5f) c.drawCircle(x,65,2.1f,fill(ink));
         }
         fill(ink).setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3.9f);

@@ -20,7 +20,9 @@ struct PairInvite {
     }
 
     /// Keep a full four-module white border and render at an integer scale.
-    func image() -> CGImage? {
+    func image() -> CGImage? { Self.render(payload) }
+
+    static func render(_ payload: String) -> CGImage? {
         guard let filter = CIFilter(name:"CIQRCodeGenerator") else { return nil }
         filter.setValue(Data(payload.utf8),forKey:"inputMessage")
         filter.setValue("M",forKey:"inputCorrectionLevel")

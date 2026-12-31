@@ -170,9 +170,10 @@ struct FrontContext {
         let askLater = forShortcut && scripts[ctx.bundleID] == nil
         var activeTab = (askLater || onArrival) ? nil : browserURL(bundleID: ctx.bundleID)
         var read = await page
-        // A newly enabled browser accessibility tree can be empty on the
-        // first turn through the event loop. Keep the normal path wait-free.
-        if trusted && locateField && (browser || read.prompt.isVerification) {
+        // A newly enabled accessibility tree can be empty on the first
+        // event-loop turn, including WebKit embedded inside a native app.
+        // Never delay an already identified field or retry a blocked control.
+        if trusted && locateField && !onArrival && (browser || read.prompt.isVerification || forShortcut) {
             for delay in [12, 24] {
                 guard read.field == nil, !read.prompt.blockedField, !read.multipleInputs, !read.prompt.setup,
                       read.prompt.link == nil, !read.document.conflictingFrames,
@@ -180,8 +181,10 @@ struct FrontContext {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { break }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return FrontContext() }
                 let retry = await background { inspect(pid: pid, browser: browser, locateField: true) }
-                if let original = read.window, let next = retry.window, !CFEqual(original, next) { return FrontContext() }
-                if let original = read.document.url, let next = retry.document.url, original != next { return FrontContext() }
+                if let original = read.window {
+                    guard let next = retry.window, CFEqual(original, next) else { return FrontContext() }
+                }
+                if let original = read.document.url, retry.document.url != original { return FrontContext() }
                 if retry.field != nil || !read.prompt.isVerification { read = retry }
             }
         }

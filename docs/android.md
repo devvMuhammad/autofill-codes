@@ -2,16 +2,17 @@
 
 [← Back to Codes](../README.md)
 
-This guide covers Codes 0.9.0 and Codes Share 1.9.0 on Android 12 or later. Install the separate **Codes Share APK** on your phone. The combined beta includes the same file at `Android/CodesShare.apk`. To update, install the newer APK from the same signer over the existing app. Uninstalling removes your saved pairing.
+This guide covers Codes 0.10.0 and [Codes Share 1.10.0](https://github.com/devvMuhammad/autofill-codes/releases/download/v0.10.0-beta.1/CodesShare-1.10.0.apk) on Android 12 or later. You can get the APK from the Mac app during pairing. To update, install the new APK from the same signer over the existing app. Uninstalling removes your saved pairing.
 
 ## Pair with a QR code
 
 Use this on campus or guest Wi-Fi. Each device needs internet access to the relay, even if they are beside each other. The phone can also use mobile data. Bluetooth can stay off, and the devices can be on different networks.
 
-1. In **Codes → Settings → Android**, choose **Pair with QR Code**. If a phone is already saved, look under **⋯**. Read the internet sharing notice and click **Show QR Code**.
-2. On Android, tap **Scan QR code** in Codes Share, or choose it under **⋯**. Allow the camera and point it at the Mac. You can also use **Open QR image**. The app reads the image on your phone. Keep the QR private and delete any copy after use.
-3. Check the Mac name and tap **Connect**. Compare all eight characters on both devices. Click **They match** on the Mac only if they agree. Cancel an unexpected request. The QR expires after 90 seconds, including the comparison.
-4. Tap **Choose sources**. All sources start off. Enable what you want, then choose **Connections → Test internet**. **Test connection** checks whichever route answers first.
+1. In **Codes → Settings → Android**, choose **Pair with QR Code**. If a phone is already saved, look under **⋯**.
+2. **Get the app.** Use your phone’s regular camera to open the first QR and download the APK from GitHub. Open the download and follow Android’s installation prompts. Check the source before [allowing installation](https://support.google.com/android/answer/9457058?hl=en). Already have Codes Share? Skip this QR.
+3. **Pair your devices.** Open Codes Share and tap **Scan QR code**. On the Mac, read the internet sharing notice and click **Show pairing QR**. Scan this new, private QR with Codes Share. You can also choose **Open QR image**. Delete any saved copy after use.
+4. Check the Mac name and tap **Connect**. Compare all eight characters on both devices. Click **They match** on the Mac only if they agree. Cancel an unexpected request. The private QR expires after 90 seconds, including the comparison.
+5. **Choose your sources.** Codes Share tests the saved internet connection automatically and opens the dashboard. Turn on the sources you want. Request a new code and use the shortcut shown on your Mac. To check the route again later, choose **Connections → Test internet**.
 
 Pairing by QR enables internet sharing on both devices. With Codes running and your Mac awake, the Mac stays connected to the relay. The phone connects on demand and can reuse a successful connection for up to 45 seconds between requests. The setup address stops working after confirmation. The phone receives a separate address inside the encrypted response. Canceling before approval keeps the old pairing. Confirming a replacement disconnects the previous phone and resets source choices.
 
@@ -37,16 +38,16 @@ You can also [pair over Wi-Fi](#pair-over-wi-fi) or [connect over USB](#connect-
 <p align="center">
   <img src="images/android-pairing.png" width="247" alt="Codes Share offers Scan QR code first, then Pair over Bluetooth and Pair over Wi-Fi.">
   &nbsp;&nbsp;
-  <img src="images/android-home.png" width="247" alt="The dashboard shows Connected via internet and the SMS, WhatsApp and Telegram switches turned off.">
+  <img src="images/android-home.png" width="247" alt="The dashboard shows an internet connection and the source switches for SMS, WhatsApp and Telegram.">
 </p>
 
 **Paired** means your Mac is saved. Tap **Test connection** to check whether it can respond right now. A successful test names the connection that answered. Open **Connections** to test a specific route. The phone tries enabled connections in parallel. It sends each request on a single route.
 
-Tap a row under **Code sources** to turn it on or off. If a permission is missing, the row shows **Permission needed**. Use **Share a code manually** to see how to send a single code without enabling a source.
+Tap a row under **Code sources** to turn it on or off. If a permission is missing, tap the affected row to review access. If Android has stopped asking for SMS permission, choose **Open settings → Permissions → SMS**, allow access and return to Codes Share. Use **Share a code manually** to see how to send a single code without enabling a source.
 
 ## Fill a field
 
-1. Request a verification code on the website. Click the field on your Mac and press your Codes shortcut. The **Fetching** pill stays at the bottom of the screen while Codes checks for a match. If the lookup times out, you can click **Try again**. If a code arrives while that button is visible, use **Tab** or click the inline row to fill or choose.
+1. Request a verification code on the website. Click the field on your Mac and press your Codes shortcut. **Fetching** appears if Codes needs to wait. If the lookup times out, you can click **Try again**. If a code arrives while that button is visible, use **Tab** or click the inline row to fill or choose.
 2. With [SMS website matching](#match-sms-websites) enabled, a clear match fills in one press. Otherwise select **SMS**, **WhatsApp**, **Telegram** or **Shared code** in the floating picker. Use the arrow keys and **Return**, or click the row.
 3. Codes requests the code and checks the field again. If it can’t fill the field, the popup shows the reason and the code. Press **esc** to dismiss it.
 
@@ -58,7 +59,7 @@ Use Codes 0.6.3 or later on your Mac and Codes Share 1.3 or later on Android. On
 
 Press the shortcut on the exact HTTPS website with the code field ready. A single clear match lets Codes request the digits right away. An unrelated website, including another subdomain, cannot use that offer through the picker. A message without the website line still needs a selection. Android may withhold some texts from companion apps.
 
-With Codes 0.7.0 or later, **Settings → Advanced → Suggest new codes with Tab** can show a matching SMS offer beside a focused, empty field even before you press the shortcut. The number itself stays on Android until you accept.
+Click the gear in Mac Settings and turn on **Preferences → Suggest new codes with Tab** to show a matching SMS offer beside a focused, empty field even before you press the shortcut. The number itself stays on Android until you accept.
 
 To stop sharing website information, turn off **Match SMS websites** on the phone. Turning off SMS codes or replacing the pairing also resets this option.
 
@@ -69,7 +70,7 @@ Use a trusted Wi-Fi network that lets devices communicate with each other.
 1. Choose **Codes → Settings → Android → ⋯ → Pair over Wi-Fi…** on the Mac.
 2. On the phone, tap **Pair over Wi-Fi**. If you already have a saved Mac, choose **⋯ → Pair another Mac**. Select your Mac and tap **Connect**. The Mac advertises its temporary pairing key for up to 90 seconds.
 3. Compare the letters and digits on both screens. Click **They match** on the Mac only if they agree. Cancel if the prompt is unexpected.
-4. Tap **Choose sources** on the phone. Turn on the sources you want and tap **Test connection**.
+4. Turn on the sources you want on your phone and tap **Test connection**.
 
 ## Use internet fallback
 
@@ -95,7 +96,7 @@ The personal Mac build from 0.7.2 and Codes Share 1.6.1 support pairing and rece
 2. On the Mac, choose **Settings → Android → ⋯ → Pair over USB…**. To switch an existing Wi-Fi pairing to USB, choose **⋯ → Replace phone by USB…**. Replacing a pairing resets the source switches.
 3. Check the phone name, click **Install & Pair** and approve any installation prompt on Android. Codes skips installation when the exact same APK is already on the phone.
 4. Tap **Connect** on your phone. Click **They match** on the Mac only if the characters on both screens agree.
-5. Tap **Choose sources → Test connection** and look for **Connected via USB**. Choose the sources you want.
+5. Tap **Test connection** and look for **Connected via USB**. Choose the sources you want.
 
 Keep the cable connected and debugging enabled while using USB. If Wi-Fi blocks local connections, [enable internet sharing](#use-internet-fallback) before unplugging. When finished, unplug the phone and turn off USB debugging. The pairing stays saved.
 

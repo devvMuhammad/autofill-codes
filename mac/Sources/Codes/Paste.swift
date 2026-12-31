@@ -50,7 +50,7 @@ enum Paste {
     /// for the next step (say, Authenticator after the email code).
     /// Only listen while an opt-in automatic copy is on the clipboard.
     private static func watchPastes(_ id: UUID) {
-        guard pasteMonitor == nil, canType else { return }
+        guard pasteMonitor == nil, accessGranted else { return }
         pasteMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == UInt16(kVK_ANSI_V),
                   event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
@@ -77,17 +77,23 @@ enum Paste {
         clearTimer?.invalidate()
     }
 
-    static var canType: Bool { AXIsProcessTrusted() }
+    // Permission belongs to macOS. The preference is independent so opting
+    // out never requires the user to revoke and re-grant Accessibility.
+    static var accessGranted: Bool { AXIsProcessTrusted() }
+    static func automaticEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: "automaticPaste") as? Bool ?? true
+    }
+    static var canType: Bool { automaticEnabled() && accessGranted }
 
     /// Asks for Accessibility (opens the prompt / System Settings).
     static func requestAccess() {
-        guard !canType else { return }
+        guard !accessGranted else { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
     static func openAccessibilitySettings() {
-        guard !canType, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+        guard !accessGranted, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -286,6 +292,11 @@ final class Hotkey {
         let label: String
         let keyCode: UInt32
         let modifiers: UInt32
+        var spoken: String {
+            label.replacingOccurrences(of: "⌃", with: "Control + ")
+                .replacingOccurrences(of: "⌥", with: "Option + ")
+                .replacingOccurrences(of: "⌘", with: "Command + ")
+        }
     }
 
     static let choices: [Choice] = [
@@ -298,7 +309,9 @@ final class Hotkey {
         Choice(label: "⌥Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)),
     ]
 
-    var action: (() -> Void)?
+    var action: (() -> Void)? {
+        didSet { if action != nil { listen() } }
+    }
     private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
 
@@ -374,15 +387,35 @@ final class Hotkey {
         acceptTab = nil
     }
 
-    func register(_ choice: Choice? = nil) {
-        let choice = choice ?? current
-        UserDefaults.standard.set(choice.label, forKey: "hotkey")
-        if let ref { UnregisterEventHotKey(ref); self.ref = nil }
+    // On a fresh install, try only multi-modifier shortcuts. Never reassign
+    // a user's saved shortcut on launch, even if a different app owns it.
+    static func candidates(preferred: Choice, firstLaunch: Bool) -> [Choice] {
+        guard firstLaunch else { return [preferred] }
+        return [preferred] + choices.filter { $0 != preferred && $0.modifiers.nonzeroBitCount >= 2 }
+    }
+
+    @discardableResult
+    func register(_ choice: Choice? = nil) -> Bool {
+        let preferred = choice ?? current
+        if registered && preferred == current { return true }
         listen()
         let id = EventHotKeyID(signature: OSType(0x434F4445), id: 1)   // "CODE"
-        let status = RegisterEventHotKey(choice.keyCode, choice.modifiers, id, GetApplicationEventTarget(), 0, &ref)
-        registered = status == noErr
-        Log.write("shortcut \(choice.label): " + (registered ? "registered" : "FAILED (\(status)), another app has it"))
+        let first = choice == nil && UserDefaults.standard.string(forKey: "hotkey") == nil
+        for candidate in Self.candidates(preferred: preferred, firstLaunch: first) {
+            var next: EventHotKeyRef?
+            guard handler != nil,
+                  RegisterEventHotKey(candidate.keyCode, candidate.modifiers, id, GetApplicationEventTarget(), 0, &next) == noErr,
+                  let next else { continue }
+            if let ref { UnregisterEventHotKey(ref) }
+            ref = next
+            registered = true
+            UserDefaults.standard.set(candidate.label, forKey: "hotkey")
+            Log.write("shortcut \(candidate.label): registered")
+            return true
+        }
+        // A failed change keeps the working shortcut registered.
+        Log.write("shortcut \(preferred.label): unavailable")
+        return false
     }
 
     /// False when macOS refused the shortcut (another app already has it).

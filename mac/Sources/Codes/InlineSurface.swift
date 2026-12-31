@@ -91,17 +91,6 @@ extension View {
     func inlineSurface(tip: FieldPointer? = nil) -> some View { modifier(InlineSurface(tip: tip)) }
 }
 
-struct CodesMark: View {
-    var body: some View {
-        Image(systemName: "key.horizontal.fill")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color(red: 0.51, green: 0.98, blue: 0.77))
-            .frame(width: 20, height: 20)
-            .background(Color(red: 0.02, green: 0.07, blue: 0.076),
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
 
 struct InlineClose: View {
     var escapeEnabled = true
